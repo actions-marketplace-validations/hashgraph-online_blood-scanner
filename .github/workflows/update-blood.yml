@@ -61,7 +61,7 @@ jobs:
         if: steps.newest.outputs.version != ''
         env:
           NEW: ${{ steps.newest.outputs.version }}
-        run: git grep -lF "$OLD" -- . ':!docs/releases' ':!docs/calibration.md' ':!package.lock' ':!src/official.blood' ':!.github/workflows' | xargs sed -i -E "s/(^|[^0-9.])${OLD//./[.]}\b/\1$NEW/g"
+        run: git grep -lF "$OLD" -- . ':!docs/releases' ':!docs/calibration.md' ':!package.lock' ':!src/official.blood' ':!blood-advisories.json' ':!src/advisory_ranges.blood' ':!.github/workflows' | xargs sed -i -E "s/(^|[^0-9.])${OLD//./[.]}\b/\1$NEW/g"
 
       # The install step below checks each file against these and against the signed record.
       - name: Write its checksums

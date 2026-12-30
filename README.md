@@ -12,7 +12,7 @@
   <a href="https://github.com/hashgraph-online/blood-scanner/releases"><img src="https://img.shields.io/github/v/release/hashgraph-online/blood-scanner?filter=v*&label=Release&color=dc1f3a" alt="Latest release"></a>
   <a href="https://github.com/marketplace/actions/hol-blood-scanner"><img src="https://img.shields.io/badge/GitHub_Marketplace-HOL_Blood_Scanner-dc1f3a?logo=github" alt="HOL Blood Scanner on GitHub Marketplace"></a>
   <a href="https://github.com/hashgraph-online/blood-scanner/actions/workflows/ci.yml"><img src="https://github.com/hashgraph-online/blood-scanner/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
-  <a href="https://github.com/anomalyco/blood/releases/tag/v0.0.25"><img src="https://img.shields.io/badge/Blood-0.0.25-dc1f3a" alt="Blood 0.0.25"></a>
+  <a href="https://github.com/anomalyco/blood/releases/tag/v0.0.26"><img src="https://img.shields.io/badge/Blood-0.0.26-dc1f3a" alt="Blood 0.0.26"></a>
   <a href="https://hol.org/blood-lang"><img src="https://img.shields.io/badge/Browse-Registry-green" alt="Browse the HOL Blood registry"></a>
   <a href="https://github.com/hashgraph-online/blood-scanner/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License: Apache 2.0"></a>
 </p>
@@ -65,7 +65,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - uses: hashgraph-online/blood-scanner@e8081c8d152d77887edddbe23a48830182e00082 # action-v0.15.1
+      - uses: hashgraph-online/blood-scanner@68ef3256685bdd69a967fc1e27b074032d076ed8 # action-v0.16.1
         with:
           plugin_dir: .
           min_score: 0
@@ -124,7 +124,7 @@ The Action downloads a runtime wheel for the runner. For the extra skill and plu
 
 Guard receives command text as data. It runs locally with an empty environment and a separate working directory. The report gives its version and coverage. At most 200 literal commands are checked per project. Computed commands can be missed. Guard findings never change the score, gate or job outcome. Set `agent_check: off` to skip Guard.
 
-On your own computer, the scanner downloads and starts nothing. Its report names the commands for a separate Guard check.
+On your own computer, the scanner downloads and starts nothing. When a project has agent files, its report links the HOL Guard desktop app and names the commands for a separate check in a terminal.
 
 ### Send your result to HOL
 
@@ -204,7 +204,7 @@ If a check is wrong about your code, [report the wrong finding](https://github.c
 ### Add it to a Blood project
 
 ```sh
-blood pkg add github:hashgraph-online/blood-scanner@v0.15.1 --name blood_scanner --caps Fs
+blood pkg add github:hashgraph-online/blood-scanner@v0.16.1 --name blood_scanner --caps Fs
 ```
 
 `--caps Fs` lets the library read files, which is all it asks for. See [Use it as a library](#use-it-as-a-library).
@@ -214,17 +214,17 @@ blood pkg add github:hashgraph-online/blood-scanner@v0.15.1 --name blood_scanner
 Files for Linux (x86-64 and arm64) and macOS (arm64) are on the [releases page](https://github.com/hashgraph-online/blood-scanner/releases). This gets the one for macOS and checks that this repository's release workflow built it:
 
 ```sh
-gh release download v0.15.1 --repo hashgraph-online/blood-scanner --pattern blood-scanner-macos-arm64
+gh release download v0.16.1 --repo hashgraph-online/blood-scanner --pattern blood-scanner-macos-arm64
 gh attestation verify blood-scanner-macos-arm64 --repo hashgraph-online/blood-scanner
 install -m 755 blood-scanner-macos-arm64 ./blood-scanner
 ```
 
 ### Build it yourself
 
-The scanner is built and tested with one exact Blood version: `0.0.25`. Get it from the [Blood releases page](https://github.com/anomalyco/blood/releases/tag/v0.0.25), then:
+The scanner is built and tested with one exact Blood version: `0.0.26`. Get it from the [Blood releases page](https://github.com/anomalyco/blood/releases/tag/v0.0.26), then:
 
 ```sh
-git clone --branch v0.15.1 https://github.com/hashgraph-online/blood-scanner
+git clone --branch v0.16.1 https://github.com/hashgraph-online/blood-scanner
 cd blood-scanner
 blood pkg fetch
 blood build blood_scanner_cli.main --release -o ./blood-scanner

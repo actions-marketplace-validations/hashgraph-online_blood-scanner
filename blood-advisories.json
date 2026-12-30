@@ -1,44 +1,98 @@
 [
   {
+    "id": "GHSA-28cp-gxh2-gvj6",
+    "affected": "<= 0.0.23",
+    "fixed": "0.0.24",
+    "shape": "`blood build` accepts trait impls that `blood check` refuses, so a package can zero values that must never be zero"
+  },
+  {
+    "id": "GHSA-3fm7-8g2x-5g6g",
+    "affected": "<= 0.0.23",
+    "fixed": "0.0.24",
+    "shape": "A read-only slice becomes writable when a function hands it back (use after free in safe code)"
+  },
+  {
+    "id": "GHSA-43mg-34j6-59rp",
+    "affected": "<= 0.0.23",
+    "fixed": "0.0.24",
+    "shape": "Other packages can create private and linear enum variants whose names are lowercase"
+  },
+  {
     "id": "GHSA-6hgx-547f-566m",
     "affected": "<= 0.0.22",
     "fixed": "0.0.23",
-    "shape": "bundled standard library"
+    "shape": "A fetched package can replace trusted runtime helpers and corrupt unrelated application memory"
   },
   {
     "id": "GHSA-6hmg-c4g4-8mvr",
     "affected": "<= 0.0.22",
     "fixed": "0.0.23",
-    "shape": "native compile-time code enabled"
+    "shape": "With native compile-time code turned on, `blood check` runs code from the checkout"
+  },
+  {
+    "id": "GHSA-7v7q-6j9q-867j",
+    "affected": "<= 0.0.23",
+    "fixed": "0.0.24",
+    "shape": "A value that was only lent can be given away and freed (use after free in safe code)"
+  },
+  {
+    "id": "GHSA-8f2p-m5hr-pj66",
+    "affected": "<= 0.0.23",
+    "fixed": "0.0.24",
+    "shape": "A view of a constant can outlive the copy it points at (read after return in safe code)"
+  },
+  {
+    "id": "GHSA-8rpm-297q-vcrf",
+    "affected": "<= 0.0.23",
+    "fixed": "0.0.24",
+    "shape": "A Blood library that runs out of its step budget inside a task never recovers"
   },
   {
     "id": "GHSA-fpr7-g92f-9774",
     "affected": "<= 0.0.22",
     "fixed": "0.0.23",
-    "shape": "private or redacted fields in an error returned by main"
+    "shape": "When `main` fails, Blood prints private fields and `std.Redacted` values"
+  },
+  {
+    "id": "GHSA-g3q9-9p8c-499c",
+    "affected": "<= 0.0.23",
+    "fixed": "0.0.24",
+    "shape": "A view that a function hands out of a moved slice isn't tied to that slice (use after free in safe code)"
+  },
+  {
+    "id": "GHSA-grfh-x6xf-757m",
+    "affected": "<= 0.0.23",
+    "fixed": "0.0.24",
+    "shape": "The same writable slice in two fields of a value counts as two lists (use after free in safe code)"
   },
   {
     "id": "GHSA-hx98-jqvw-jc2w",
     "affected": "<= 0.0.22",
     "fixed": "0.0.23",
-    "shape": "link inside the package store"
+    "shape": "`blood check` in a cloned repo can write through a planted link into the user's own files"
   },
   {
     "id": "GHSA-jg86-mxm3-g2xj",
     "affected": "<= 0.0.22",
     "fixed": "0.0.23",
-    "shape": "project-relative linker file"
+    "shape": "Building a cloned repo can run its author's code through an `@rpath` linker file"
   },
   {
     "id": "GHSA-rwhq-j9vj-42q8",
     "affected": "<= 0.0.22",
     "fixed": "0.0.23",
-    "shape": "package named objc"
+    "shape": "A package named `objc` can share unsynchronized memory between threads"
+  },
+  {
+    "id": "GHSA-wgh9-v49f-7gq7",
+    "affected": "<= 0.0.23",
+    "fixed": "0.0.24",
+    "shape": "A default value from a dependency runs with the caller's permissions"
   },
   {
     "id": "GHSA-xmp2-4vp4-q4ch",
     "affected": ">= 0.0.16, <= 0.0.22",
     "fixed": "0.0.23",
-    "shape": "Git dependency with a replacement reference"
+    "shape": "A Git dependency pinned to a commit can get another commit's files"
   }
 ]

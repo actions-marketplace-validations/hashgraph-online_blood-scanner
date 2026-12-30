@@ -4,7 +4,7 @@ namespace blood_scanner
 
 /// The compiler versions `OFFICIAL_PACKAGES` holds for, oldest first. It was measured with the last.
 /// An older one stays while every package it had still needs the same.
-pub const OFFICIAL_TOOLCHAINS: str = "0.0.22 0.0.23 0.0.25"
+pub const OFFICIAL_TOOLCHAINS: str = "0.0.26"
 
 /// `name|powers|native`, one package per line.
 const OFFICIAL_PACKAGES: str = r"
@@ -12,8 +12,8 @@ abi||
 abi.export_tests||native
 ansi||
 arrow||
-audio|Fs|
-audio.sfx|Fs|
+audio||
+audio.sfx||
 binfmt||
 bitmap||
 blas||
@@ -28,6 +28,8 @@ cache||
 cbor||
 color||
 config|Env,Fs|
+crypto||
+crypto.openssl||native
 csv||
 decimal||
 diff||native
@@ -36,6 +38,7 @@ flac||
 fuzzy||
 gguf||
 git|Env,Fs|
+git.config||
 gpu||
 grammar||native
 graph||
@@ -53,7 +56,6 @@ kmeans|Scheduler|
 kv|Fs|
 kzg||native
 log|Clock,Env,Fs,Stdio|
-log.otlp|Clock,Env,Fs,Net,Process,Random,Scheduler,Stdio|
 lua||
 lz4||
 materials||
@@ -69,7 +71,9 @@ motion||
 msgpack||
 noise||
 objc||native
-otel|Clock,Env,Fs,Net,Process,Random,Scheduler|
+otel|Clock,Env,Random|
+otel.grpc|Clock,Env,Fs,Net,Process,Random,Scheduler|
+otel.http|Clock,Env,Fs,Net,Process,Random,Scheduler,Stdio|
 parquet||
 pdf||
 pg|Clock,Fs,Net,Random|
@@ -99,6 +103,7 @@ time|Fs|
 timeline||
 tls|Fs|
 tls.io|Fs,Net|
+tls.openssl|Fs,Random|native
 toml||
 tree_sitter|Random|
 trie||
@@ -111,8 +116,6 @@ ui.desktop||native
 ui.doc||
 ui.examples||
 ui.handoff||
-ui.inbox||
-ui.inbox.darwin||native
 ui.render_plan||
 ui.terminal|Clock,Fs,Net,Process,Random,Scheduler|native
 ui.tokens||
@@ -154,4 +157,9 @@ pub fn official_package(name: str) -> Option<Official> {
         return .Some(Official { name: name.clone(), caps, native: parts[2] == "native" })
     }
     .None
+}
+
+pub fn tested_compiler() -> str {
+    let versions = OFFICIAL_TOOLCHAINS.split(" ")
+    versions[versions.len() - 1].clone()
 }

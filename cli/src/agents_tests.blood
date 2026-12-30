@@ -12,6 +12,8 @@ test "agent files are named and odd folder names stay out of commands" {
     let text = agent_section(found, false)
     assert text.contains("hol-guard scan skills/good") && !text.contains("hol-guard scan skills/a")
     assert text.contains("skill: skills/a;b/SKILL.md")
+    assert text.contains("utm_content=text_report\n")
+    assert agent_section(found, true).contains("utm_content=job_summary).\n")
     assert agent_section(at(["main.blood", "AGENTS.md"]), true).contains("project instructions")
     assert agent_section(at(["main.blood"]), true).is_empty()
 }

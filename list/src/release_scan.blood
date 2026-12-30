@@ -79,7 +79,7 @@ pub fn versions_scan(words: [str]) -> u8 needs { std.sys.Fs, std.sys.Process, st
     if !github_token().is_empty() || !env_text("ACTIONS_ID_TOKEN_REQUEST_TOKEN").is_empty() { fail Unread { why: "release checks require a job without credentials" } }
     let index = read_file(opts.value("--index") ?? "blood.json")?
     let version = alone(compiler, ["--version"], SCAN_LIMIT_NS, [0]) ?? ""
-    if !version.starts_with("blood 0.0.25 ") { fail Unread { why: "release checks require Blood 0.0.25" } }
+    if !version.starts_with("blood ${blood_scanner.tested_compiler()} ") { fail Unread { why: "release checks require Blood ${blood_scanner.tested_compiler()}" } }
     let other = opts.value("--also-blood") ?? ""
     let other_version = opts.value("--also-version") ?? ""
     if !other.is_empty() || !other_version.is_empty() {

@@ -1,6 +1,19 @@
 # How often the rules are right
 
-Measured on 28 December 2026 with ruleset 2.6.0.
+## Statement checks in 0.16.0
+
+On 29 December 2026 we compared ruleset 2.7.0 with scanner 0.15.2. We could not recover the original 205 snapshots. We used a replacement set of 205 and another 100, selected in a fixed order from the public topic. We read bounded snapshots offline. We used the comparison to improve the rules, so this is a development measurement.
+
+| Scanner | Clear | Review | Incomplete |
+| --- | ---: | ---: | ---: |
+| 0.15.2 | 202 | 97 | 6 |
+| 0.16.0 | 191 | 88 | 26 |
+
+We read the three new reviews. One project had two shell calls that the previous incomplete scan left undecided. Two were false alarms. A child inherited the environment and later received a separate message. In another project a test sent an unrelated message through a pipe. Neither sent the environment. All three reviews were in the first 205. Of the 305 projects, 22 newly reached a limit. An incomplete scan cannot clear a project.
+
+On the ten largest snapshots the sum of median times rose from 2.84 to 3.94 seconds (1.39 times). Three exceeded 1.5 times individually, with a maximum of 1.84. We alternated the two versions over seven pairs per project on the same machine.
+
+The scanner noticed all 18 initial variations. It noticed 18 of 20 further variations on the first attempt. It missed an encoded value in shorthand string interpolation and a path joined after interpolation. It can also confuse a method receiver with the data sent, overlook computed receivers, and lose track of nested arguments or aliases. The limits and earlier misses below still matter.
 
 ## Behavior checks in 0.13.0
 

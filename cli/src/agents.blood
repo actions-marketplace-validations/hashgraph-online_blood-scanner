@@ -59,6 +59,11 @@ priv fn agent_commands(found: [AgentFile]) -> Vec<str> {
     out
 }
 
+/// The page with the desktop app. The label names the report the link is in, never the project.
+priv fn desktop_page(place: str) -> str {
+    "https://hol.org/guard/download?utm_source=blood_scanner&utm_medium=report&utm_campaign=blood&utm_content=$place"
+}
+
 /// The section for the text report, or for Markdown. Empty when there is nothing to name.
 pub fn agent_section(found: [AgentFile], markdown: bool) -> str {
     if found.is_empty() { return "" }
@@ -74,7 +79,10 @@ pub fn agent_section(found: [AgentFile], markdown: bool) -> str {
     }
     if found.len() > shown { out.push(if markdown { "- and ${found.len() - shown} more\n" } else { "  and ${found.len() - shown} more\n" }) }
     out.push(if markdown { "\n" } else { "" })
-    out.push("HOL Guard, made by HOL, can scan skills, plugins and tool server settings on your computer. From the project folder:\n")
+    out.push("HOL Guard, made by HOL, runs on your computer and stops risky actions from AI tools before they happen. ")
+    let page = desktop_page(if markdown { "job_summary" } else { "text_report" })
+    out.push(if markdown { "[Get the free desktop app]($page).\n\n" } else { "Get the free desktop app:\n  $page\n" })
+    out.push("It can also scan these skills, plugins and tool server settings from a terminal. In the project folder:\n")
     if markdown { out.push("\n```sh\n") }
     for line in agent_commands(found) { out.push(if markdown { "$line\n" } else { "  $line\n" }) }
     if markdown { out.push("```\n") }

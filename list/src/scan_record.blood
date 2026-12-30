@@ -35,6 +35,8 @@ pub struct ScanRecord {
     pub counts: Vec<u64>,
     /// Rules that failed.
     pub failed: Vec<str>,
+    /// Whether a reported behavior requires review.
+    pub behavior_review: bool,
     pub complete: bool,
     pub files_seen: u64,
     pub files_checked: u64,
@@ -121,6 +123,15 @@ pub fn grade_for(score: u64) -> str {
     if score >= 90 { "A" } else if score >= 80 { "B" } else if score >= 70 { "C" } else if score >= 60 { "D" } else { "F" }
 }
 
+priv fn has_review_behavior(v: std.json.Value) -> bool {
+    if items_of(value_at(v, "behaviors")) is .Some(facts) {
+        for fact in facts {
+            if text_at(fact, "level") == .Some("review") { return true }
+        }
+    }
+    false
+}
+
 /// Reads one record and refuses anything that is unknown, out of range or does not add up.
 /// `commit` is what our own `git` said, never what the report says.
 pub fn read_record(v: std.json.Value, commit: str) -> ScanRecord fails { BadRecord } {
@@ -163,6 +174,7 @@ pub fn read_record(v: std.json.Value, commit: str) -> ScanRecord fails { BadReco
         parts,
         counts,
         failed,
+        behavior_review: has_review_behavior(v),
         complete,
         files_seen: need_count(coverage, "filesSeen")?,
         files_checked: need_count(coverage, "filesChecked")?,
@@ -185,12 +197,7 @@ pub fn read_record(v: std.json.Value, commit: str) -> ScanRecord fails { BadReco
     if critical > 0 && out.gate != "blocked" { fail BadRecord { why: "a critical finding does not block" } }
     // Native code next to a compiled file needs a review without a high finding.
     let unread = out.failed.contains("NATIVE_BINARY_COMMITTED") && (out.failed.contains("FFI_SELF") || out.failed.contains("FFI_DEP"))
-    let review = high > 0 || unread
-    if items_of(value_at(v, "behaviors")) is .Some(facts) {
-        for fact in facts {
-            if text_at(fact, "level") == .Some("review") { review = true }
-        }
-    }
+    let review = high > 0 || unread || out.behavior_review
     if (review && out.gate == "clear") || (!review && out.gate == "review") { fail BadRecord { why: "the gate does not follow from the findings" } }
     out
 }
@@ -224,6 +231,7 @@ pub fn record_json(r: ScanRecord) -> Json {
         ])),
         ("severityCounts", Json.Object(counts)),
         ("rules", Json.List(rules)),
+        ("behaviors", Json.List(if r.behavior_review { [Json.Object([("level", text("review"))])] } else { [] })),
         ("coverage", Json.Object([("complete", Json.Bool(r.complete)), ("filesSeen", Json.Int(r.files_seen)), ("filesChecked", Json.Int(r.files_checked))])),
         ("integrity", Json.Object([("scannedAt", text(r.scanned_at)), ("expiresAt", text(r.expires_at)), ("resultHash", text(r.result_hash))])),
     ])

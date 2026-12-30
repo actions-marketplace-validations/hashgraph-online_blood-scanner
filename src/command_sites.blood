@@ -3,11 +3,11 @@
 namespace blood_scanner
 
 pub struct CommandSite { pub file: str, pub line: u64, pub body: str }
-pub struct CommandSites { pub sites: Vec<CommandSite> = [], pub limited: bool = false }
+pub struct CommandSites { pub sites: Vec<CommandSite> = [], pub limited: bool = false, pub dynamic: bool = false, pub unreadable: bool = false }
 
 priv fn remember(mut out: CommandSites, path: str, line: u64, body: str) {
     let s = body.trim()
-    if s.is_empty() || s.starts_with("#") { return }
+    if s.is_empty() { return }
     if out.sites.len() >= 200 || s.len() > 16384 { out.limited = true; return }
     let inner = s.clone()
     for shell in ["sh", "bash", "/bin/sh", "/bin/bash", "zsh"] {
@@ -24,11 +24,37 @@ priv fn remember(mut out: CommandSites, path: str, line: u64, body: str) {
     out.sites.push(CommandSite { file: path.clone(), line, body: inner })
 }
 
+priv struct Block {
+    line: u64 = 0,
+    text: str = "",
+    continued: bool = false,
+    oversized: bool = false,
+}
+
+priv fn flush_block(mut out: CommandSites, path: str, mut block: Block) {
+    if block.oversized { out.limited = true }
+    else if block.continued { out.dynamic = true }
+    else { remember(mut out, path, block.line, block.text) }
+    block = Block {}
+}
+
+priv fn add_line(mut block: Block, line: u64, part: str, folded: bool) {
+    if block.oversized { return }
+    if block.text.len() + part.len() + 1 > 16384 { block.oversized = true; return }
+    if block.line == 0 { block.line = line }
+    else if !block.continued { block.text.push(if folded { " " } else { "\n" }) }
+    block.continued = part.ends_with("\\") && !part.ends_with("\\\\")
+    if block.continued { block.text.push(part[0..part.len() - 1].clone()) }
+    else { block.text.push(part) }
+}
+
 priv fn read_build(mut out: CommandSites, f: ProjectFile) {
     let yaml = f.path.ends_with(".yaml") || f.path.ends_with(".yml")
     let docker = base_name(f.path).starts_with("Dockerfile")
     let recipe = f.path.ends_with(".mk") || base_name(f.path) == "Makefile" || base_name(f.path) == "justfile"
-    let block: Option<u64> = .None
+    let depth: Option<u64> = .None
+    let block = Block {}
+    let folded = false
     let line: u64 = 0
     for raw in f.text.lines() {
         line += 1
@@ -36,29 +62,68 @@ priv fn read_build(mut out: CommandSites, f: ProjectFile) {
         if s.is_empty() || s.starts_with("#") { continue }
         if yaml {
             let indent = skip_blank(raw, 0)
-            if block is .Some(depth) && indent > depth {
-                remember(mut out, f.path, line, s)
+            if depth is .Some(level) && indent > level {
+                add_line(mut block, line, s, folded)
                 continue
             }
-            block = .None
+            flush_block(mut out, f.path, mut block)
+            depth = .None
             let key = if s.starts_with("- run:") { "- run:" } else { "run:" }
             if !s.starts_with(key) { continue }
             let body = s[key.len()..].trim()
-            if body.starts_with("|") || body.starts_with(">") { block = .Some(indent) }
-            else { remember(mut out, f.path, line, body) }
+            if body.starts_with("|") || body.starts_with(">") {
+                folded = body.starts_with(">")
+                depth = .Some(if key == "- run:" { indent + 2 } else { indent })
+            } else if body.is_empty() { out.dynamic = true }
+            else if body.len() >= 2 && (body.byte(0) == 39 || body.byte(0) == 34) && body.byte(body.len() - 1) == body.byte(0) {
+                if body.byte(0) == 39 { remember(mut out, f.path, line, body[1..body.len() - 1].clone().replace("''", "'")) }
+                else {
+                    let value = try { std.json.Value.parse(body)? } catch { _ => { out.unreadable = true; continue } }
+                    if value.as_str() is .Some(command) { remember(mut out, f.path, line, command) }
+                }
+            } else { remember(mut out, f.path, line, body) }
         } else if docker {
-            if s.starts_with("RUN ") { remember(mut out, f.path, line, s[4..]) }
+            if block.continued { add_line(mut block, line, s, false) }
+            else if s.starts_with("RUN ") { add_line(mut block, line, s[4..], false) }
+            if !block.continued { flush_block(mut out, f.path, mut block) }
         } else if recipe {
-            if skip_blank(raw, 0) > 0 { remember(mut out, f.path, line, if s.starts_with("@") { s[1..].clone() } else { s.clone() }) }
-        } else { remember(mut out, f.path, line, s) }
+            if skip_blank(raw, 0) == 0 && !block.continued { flush_block(mut out, f.path, mut block) }
+            else { add_line(mut block, line, if s.starts_with("@") { s[1..].clone() } else { s.clone() }, false) }
+        } else { add_line(mut block, line, raw, false) }
+    }
+    flush_block(mut out, f.path, mut block)
+}
+
+priv fn read_scripts(mut out: CommandSites, f: ProjectFile) {
+    let doc = try { std.json.Value.parse(f.text)? } catch { _ => { out.unreadable = true; return } }
+    let scripts = try { doc.get("scripts")? } catch { _ => return }
+    let .Object { keys, values } = scripts else { out.unreadable = true; return }
+    let lines = LineIndex.of(f.text)
+    let pos = try { f.text.find("\"scripts\"")? } catch { _ => 0u64 }
+    for i in 0..keys.len() {
+        if out.sites.len() >= 200 { out.limited = true; return }
+        let .Some(body) = values[i].as_str() else { out.unreadable = true; continue }
+        pos = try { f.text.find_from(std.json.encode(keys[i]), pos)? } catch { _ => pos }
+        remember(mut out, f.path, lines.line(pos), body)
+        pos += 1
     }
 }
 
 pub fn command_sites(snap: Snapshot) -> CommandSites {
     let out = CommandSites {}
+    for gap in snap.gaps {
+        match gap.reason {
+            .DepthLimit | .FileLimit | .LargeSource => out.limited = true,
+            .UnreadableFolder | .UnreadableFile | .SourceNotText | .UnreadWorkflow => out.unreadable = true,
+            _ => for path in gap.examples {
+                if is_script_file(path) || base_name(path) == "package.json" || path.ends_with(".blood") { out.unreadable = true }
+            },
+        }
+    }
     let pats = try { Patterns.compile()? } catch { _ => return CommandSites { limited: true } }
     for f in snap.files {
         if out.sites.len() >= 200 && out.limited { break }
+        if base_name(f.path) == "package.json" { read_scripts(mut out, f); continue }
         if is_script_file(f.path) { read_build(mut out, f); continue }
         if !f.path.ends_with(".blood") { continue }
         let layers = split_layers(f.text)
@@ -66,21 +131,24 @@ pub fn command_sites(snap: Snapshot) -> CommandSites {
         for h in match_all(pats.shell_calls, f.text) {
             if h.id != "sh-args" || layers.code.byte(h.lo) != 34 { continue }
             let pos = skip_blank(layers.code, h.hi)
-            if pos >= f.text.len() || f.text.byte(pos) != 44 { out.limited = true; continue }
+            if pos >= f.text.len() || f.text.byte(pos) != 44 { out.dynamic = true; continue }
             let start = skip_blank(layers.code, pos + 1)
-            if start >= f.text.len() || f.text.byte(start) != 34 { out.limited = true; continue }
-            let end = try { layers.code.find_from("\"", start + 1)? } catch { _ => { out.limited = true; continue } }
+            if start >= f.text.len() || f.text.byte(start) != 34 { out.dynamic = true; continue }
+            let end = try { layers.code.find_from("\"", start + 1)? } catch { _ => { out.dynamic = true; continue } }
+            let after = skip_blank(layers.code, end + 1)
+            if after < f.text.len() && f.text.byte(after) == '+' { out.dynamic = true; continue }
+            if !layers.code[start + 1..end].trim().is_empty() { out.dynamic = true; continue }
             if end - start > 16385 { out.limited = true; continue }
-            let value = try { std.json.Value.parse(f.text[start..end + 1])? } catch { _ => { out.limited = true; continue } }
+            let value = try { std.json.Value.parse(f.text[start..end + 1])? } catch { _ => { out.dynamic = true; continue } }
             if value.as_str() is .Some(body) { remember(mut out, f.path, lines.line(h.lo), body) }
         }
         for h in match_all(pats.shell_text, layers.text) {
             if h.id != "sh-c" || h.lo == 0 || layers.code.byte(h.lo - 1) != 34 { continue }
             // Spaces in the string layer can span two separate arguments.
             if f.text[h.lo..h.hi].contains("\"") { continue }
-            let end = try { layers.code.find_from("\"", h.hi)? } catch { _ => { out.limited = true; continue } }
+            let end = try { layers.code.find_from("\"", h.hi)? } catch { _ => { out.dynamic = true; continue } }
             if end - h.lo > 16384 { out.limited = true; continue }
-            let value = try { std.json.Value.parse(f.text[h.lo - 1..end + 1])? } catch { _ => { out.limited = true; continue } }
+            let value = try { std.json.Value.parse(f.text[h.lo - 1..end + 1])? } catch { _ => { out.dynamic = true; continue } }
             if value.as_str() is .Some(body) { remember(mut out, f.path, lines.line(h.lo), body) }
         }
     }

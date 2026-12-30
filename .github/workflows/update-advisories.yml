@@ -12,6 +12,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
+      actions: write
       contents: write
       pull-requests: write
     steps:
@@ -26,15 +27,26 @@ jobs:
         run: |
           set -euo pipefail
           gh api --paginate --slurp repos/anomalyco/blood/security-advisories > "$RUNNER_TEMP/notices"
-          jq -e --slurpfile existing blood-advisories.json '
-            [ .[][] | select(.state == "published") |
-              select(.ghsa_id | test("^GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}$")) |
-              {id: .ghsa_id, affected: .vulnerabilities[0].vulnerable_version_range,
-               fixed: .vulnerabilities[0].patched_versions, shape: "Review the published notice"} ] as $new |
-            ($existing[0] + $new) | unique_by(.id)
+          jq -e --slurpfile old blood-advisories.json '
+            [.[][] | select(.state == "published") |
+              if (.vulnerabilities|length) != 1 then error("ambiguous range") else
+              {id:.ghsa_id, affected:.vulnerabilities[0].vulnerable_version_range, fixed:.vulnerabilities[0].patched_versions, shape:.summary} end]
+            | sort_by(.id) | select(length > 0 and length == (unique_by(.id)|length))
+            | select((($old[0]|map(.id)) - map(.id)) == [])
+            | select(all(.[]; (.id|test("^GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}$")) and (.shape|type == "string" and length > 0)
+              and (.affected|test("^(>= [0-9]+[.][0-9]+[.][0-9]+, )?<= [0-9]+[.][0-9]+[.][0-9]+$")) and (.fixed|test("^[0-9]+[.][0-9]+[.][0-9]+$"))))
           ' "$RUNNER_TEMP/notices" > "$RUNNER_TEMP/proposed"
           cmp -s blood-advisories.json "$RUNNER_TEMP/proposed" || echo "changed=true" >> "$GITHUB_OUTPUT"
-      - name: Open one proposal
+      - name: Compile the bounds
+        if: steps.notices.outputs.changed == 'true'
+        run: |
+          set -euo pipefail
+          cp "$RUNNER_TEMP/proposed" blood-advisories.json
+          head -n4 src/advisory_ranges.blood > "$RUNNER_TEMP/ranges"
+          jq -r '.[] | .affected+"|"+.fixed' blood-advisories.json >> "$RUNNER_TEMP/ranges"
+          echo '"' >> "$RUNNER_TEMP/ranges"
+          cp "$RUNNER_TEMP/ranges" src/advisory_ranges.blood
+      - name: Propose the list and run checks
         if: steps.notices.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -42,14 +54,14 @@ jobs:
           BASE: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          file=blood-advisories.json
-          branch=automation/blood-advisories-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT
+          branch=automation/blood-advisories-$(shasum -a 256 blood-advisories.json | cut -c1-16)
           title="Review new Blood compiler notices"
-          open=$(gh pr list --search "in:title $title" --json headRefName --jq '[.[] | select(.headRefName | startswith("automation/blood-advisories-"))] | length')
-          [ "$open" = 0 ] || exit 0
-          gh api "repos/$GH_REPO/git/refs" -f ref="refs/heads/$branch" -f sha="$(git rev-parse HEAD)" >/dev/null
-          gh api --method PUT "repos/$GH_REPO/contents/$file" -f branch="$branch" \
-            -f message="$title" -f sha="$(git rev-parse "HEAD:$file")" \
-            -f content="$(base64 -w0 "$RUNNER_TEMP/proposed")" >/dev/null
-          gh pr create --base "$BASE" --head "$branch" --title "$title" \
-            --body 'Check affected ranges and fixes against the [published notices](https://github.com/anomalyco/blood/security/advisories). Describe each project condition and update the compiler check before merging.'
+          if ! gh api "repos/$GH_REPO/git/ref/heads/$branch" >/dev/null 2>&1; then
+            gh api "repos/$GH_REPO/git/refs" -f ref="refs/heads/$branch" -f sha="$(git rev-parse HEAD)" >/dev/null
+          fi
+          for file in blood-advisories.json src/advisory_ranges.blood; do
+            old=$(gh api "repos/$GH_REPO/contents/$file?ref=$branch" --jq .sha)
+            [ "$old" = "$(git hash-object "$file")" ] || gh api -X PUT "repos/$GH_REPO/contents/$file" -f branch="$branch" -f message="$title" -f sha="$old" -f content="$(base64 -w0 "$file")" >/dev/null
+          done
+          gh pr view "$branch" >/dev/null 2>&1 || gh pr create --base "$BASE" --head "$branch" --title "$title" --body 'Updates the affected versions and fixes from the [published notices](https://github.com/anomalyco/blood/security/advisories).'
+          gh workflow run ci.yml --ref "$branch"

@@ -2,8 +2,14 @@ name: Recorded releases
 
 on:
   workflow_dispatch:
+    inputs:
+      scan_only:
+        description: Scan another batch without repeating the daily fingerprint
+        type: boolean
+        default: false
   schedule:
     - cron: '17 3 * * *'
+    - cron: '17 0,6,9,12,15,18,21 * * *'
 
 permissions: {}
 
@@ -13,7 +19,7 @@ concurrency:
 
 jobs:
   fingerprint:
-    if: github.ref == 'refs/heads/main' && github.repository == 'hashgraph-online/blood-scanner' && vars.RECORDED_SCAN == 'on'
+    if: ((github.event_name == 'workflow_dispatch' && !inputs.scan_only) || github.event.schedule == '17 3 * * *') && github.ref == 'refs/heads/main' && github.repository == 'hashgraph-online/blood-scanner' && vars.RECORDED_SCAN == 'on'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -25,6 +31,8 @@ jobs:
         id: record
         run: |
           set -euo pipefail
+          # The public run record can still say queued when a runner starts.
+          sleep 30
           url="https://hol.org/api/blood/recorded?run=$GITHUB_RUN_ID&fingerprint=daily"
           curl --proto '=https' --max-time 60 -fsS "$url" -o record.json
           day=$(jq -er .day record.json)
@@ -87,6 +95,8 @@ jobs:
         run: |
           set -euo pipefail
           list="$RUNNER_TEMP/blood-scanner-list"
+          # Let GitHub publish the running state before requesting the plan.
+          sleep 30
           "$list" recorded plan --output-json "$RUNNER_TEMP/plan.json"
           mkdir "$RUNNER_TEMP/checkouts"
           args=()

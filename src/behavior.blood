@@ -26,7 +26,7 @@ pub fn Behavior.as_json(b: Behavior) -> Json {
 
 pub fn Behavior.description(b: Behavior) -> str {
     let action = match b.kind {
-        "compiler-notice" => "Update the pinned Blood compiler to at least 0.0.23.",
+        "compiler-notice" => "Update the pinned Blood compiler to ${compiler_fix()}.",
         "private-file" => "A private file may reach a network or process call.",
         "environment" => "The full environment may reach the network.",
         "download-start" => "A download may be started as a program.",
@@ -105,11 +105,38 @@ priv fn check_native_behavior(f: ProjectFile, mut facts: Vec<Behavior>) {
     }
 }
 
-priv fn old_pin(s: str) -> bool {
-    for n in 0..23 {
-        if s.contains("\"0.0.$n\"") || s.contains("\"v0.0.$n\"") { return true }
+pub fn compiler_fix() -> str {
+    let fixed = "0.0.0"
+    for row in NOTICE_RANGES.trim().lines() {
+        let next = row.split("|")[1]
+        let .Some(candidate) = blood_scanner.resource.Version.parse(next) else { continue }
+        let .Some(current) = blood_scanner.resource.Version.parse(fixed) else { continue }
+        if candidate.order(current) is .Greater { fixed = next.clone() }
+    }
+    fixed
+}
+
+pub fn affected_compiler(pin: str) -> bool {
+    let .Some(v) = blood_scanner.resource.Version.parse(pin) else { return false }
+    for row in NOTICE_RANGES.trim().lines() {
+        let bounds = row.split("|")[0].split(", ")
+        let last = bounds[bounds.len() - 1]
+        let .Some(high) = blood_scanner.resource.Version.parse(last[3..]) else { continue }
+        if v.order(high) is .Greater { continue }
+        if bounds.len() > 1 {
+            let .Some(low) = blood_scanner.resource.Version.parse(bounds[0][3..]) else { continue }
+            if v.order(low) is .Less { continue }
+        }
+        return true
     }
     false
+}
+
+priv fn old_pin(s: str) -> bool {
+    let parts = s.split("toolchain:\"")
+    if parts.len() < 2 { return false }
+    let pin = parts[1].split("\"")[0]
+    affected_compiler(if pin.starts_with("v") { pin[1..].clone() } else { pin.clone() })
 }
 
 pub fn inspect_behavior(mut snap: Snapshot, p: Project) -> Vec<Behavior> {

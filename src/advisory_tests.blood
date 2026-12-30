@@ -1,0 +1,21 @@
+namespace blood_scanner
+
+test "the compiled compiler ranges match the published list and recommend a fixed version" {
+    provide { std.sys.Host } {
+        let source = std.sys.Fs.read_text("blood-advisories.json")?
+        let .List { items } = std.json.Value.parse(source)? else { assert false; return }
+        let ranges = ""
+        for i in 0..items.len() {
+            let row = items[i].clone()
+            let affected = row.get("affected")?.as_str() ?? ""
+            let fixed = row.get("fixed")?.as_str() ?? ""
+            ranges.push("$affected|$fixed\n")
+            let bounds = affected.split("<= ")
+            assert bounds.len() == 2 && affected_compiler(bounds[1])
+        }
+        assert !ranges.is_empty() && ranges.trim() == NOTICE_RANGES.trim()
+        assert !affected_compiler(compiler_fix())
+        let workspace = std.sys.Fs.read_text("workspace.blood")?
+        assert workspace.contains("toolchain: \"${tested_compiler()}\"")
+    }
+}

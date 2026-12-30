@@ -74,7 +74,7 @@ pub fn assess_folder(runtime: Runtime, root: str) -> Json needs { std.sys.Fs, st
             rows.push(guard_row(rule, file, 0, title))
         }
     }
-    let commands = try { blood_scanner.command_sites(blood_scanner.collect_snapshot(root)?) } catch { _ => blood_scanner.CommandSites { limited: true } }
+    let commands = try { blood_scanner.command_sites(blood_scanner.collect_snapshot(root)?) } catch { _ => blood_scanner.CommandSites { unreadable: true } }
     let checked: u64 = 0
     for site in commands.sites {
         let response = query(runtime, "pre-tool", Json.Object([
@@ -89,15 +89,18 @@ pub fn assess_folder(runtime: Runtime, root: str) -> Json needs { std.sys.Fs, st
         if rows.len() >= 100 || !valid_detail(rule, site.file, title) { complete = false; continue }
         rows.push(guard_row(rule, site.file, site.line, title))
     }
-    guard_result(runtime.version, complete && !commands.limited, checked, commands.limited, rows)
+    let reason = if commands.limited { "limit" } else if commands.unreadable { "unreadable" }
+        else if commands.dynamic { "dynamic" } else if !complete { "runtime" } else { "" }
+    guard_result(runtime.version, reason.is_empty(), checked, commands.limited, rows, reason)
 }
 
 priv fn valid_detail(rule: str, file: str, title: str) -> bool {
     made_of(rule, 1, 128, "._-", false) && !file.is_empty() && file.len() <= 4096 && !title.is_empty() && title.len() <= 512
 }
 
-priv fn guard_result(version: str, complete: bool, checked: u64, limited: bool, rows: Vec<Json>) -> Json {
+priv fn guard_result(version: str, complete: bool, checked: u64, limited: bool, rows: Vec<Json>, reason: str) -> Json {
     Json.Object([
+        ("reason", text(reason)),
         ("version", text(version)), ("status", text(if complete { "complete" } else { "partly" })),
         ("checked", Json.Int(checked)), ("limited", Json.Bool(limited)), ("findings", Json.List(rows.clone())),
     ])
@@ -123,7 +126,9 @@ pub fn checked_guard(item: std.json.Value) -> Json fails { Unread } {
         if !valid_detail(rule, file, title) || line > 4194305 { fail Unread { why: "invalid Guard detail" } }
         rows.push(guard_row(rule, file, line, title))
     }
-    guard_result(version, status == "complete", count, limited, rows)
+    let reason = text_at(v, "reason") ?? ""
+    if !reason.is_empty() && reason != "limit" && reason != "unreadable" && reason != "dynamic" && reason != "runtime" { fail Unread { why: "invalid coverage reason" } }
+    guard_result(version, status == "complete" && !limited && reason.is_empty(), count, limited, rows, reason)
 }
 
 pub fn guard_inspect(words: [str]) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { Usage } {
@@ -139,7 +144,13 @@ pub fn guard_inspect(words: [str]) -> u8 needs { std.sys.Process, std.sys.Fs, st
     say("### HOL Guard ${runtime.version} — $status")
     let noun = if count == 1 { "command" } else { "commands" }
     say("Checked $count $noun. These observations do not change the score or result.")
-    if value_at(doc, "limited").as_bool() ?? false { say("Some commands were left out. The limit is 200 literal commands.") }
+    match text_at(doc, "reason") ?? "" {
+        "limit" => say("Some commands exceeded the command count, size or folder scan limit."),
+        "unreadable" => say("A file or folder could not be read or parsed."),
+        "dynamic" => say("A command assembled at runtime could not be checked."),
+        "runtime" => say("Guard did not finish checking the folder or its commands."),
+        _ => {},
+    }
     if items_of(value_at(doc, "findings")) is .Some(items) {
         for row in items {
             let file = blood_scanner.md_text(blood_scanner.clean_path(text_at(row, "file") ?? ""))

@@ -2,7 +2,7 @@
   "$schema": "https://raw.githubusercontent.com/hashgraph-online/awesome-blood/main/schema/blood-resource-v1.2.0.schema.json",
   "specVersion": "1.2.0",
   "name": "blood-scanner",
-  "version": "0.15.1",
+  "version": "0.16.1",
   "packages": [
     {"path":"cli","releaseTag":"v{version}","access":[{"kind":"Fs","reason":"Reads project files and writes requested reports."},{"kind":"Env","reason":"Reads command line options and environment settings."},{"kind":"Stdio","reason":"Prints output and diagnostics."},{"kind":"Clock","reason":"Dates reports and measures elapsed time."}]},
     {"path":"guard","releaseTag":"v{version}","access":[{"kind":"Fs","reason":"Reads project files and writes requested reports."},{"kind":"Env","reason":"Reads command line options and environment settings."},{"kind":"Stdio","reason":"Prints output and diagnostics."}]},
@@ -22,9 +22,9 @@
   },
   "license": "Apache-2.0",
   "blood": {
-    "minVersion": "0.0.25",
-    "testedVersions": ["0.0.25"],
-    "notes": "Built and tested against the pinned 0.0.25 toolchain."
+    "minVersion": "0.0.26",
+    "testedVersions": ["0.0.26"],
+    "notes": "Built and tested against the pinned 0.0.26 toolchain."
   },
   "platforms": ["macos", "linux"],
   "maturity": "alpha",
