@@ -1,0 +1,93 @@
+/// Long text and many steps: what is still checked, and what is reported as not checked.
+namespace blood_scanner
+
+priv const SEND: str = "std.sys.Net.send(fd, data)"
+
+priv fn limited(r: Report) -> bool { !r.complete }
+
+priv fn long(words: str) -> str { std.text.repeat(words, 9000 / words.len() + 1) }
+
+test "a path in a constant is found wherever the constant stands" {
+    let missed: Vec<str> = []
+    for word in ["const", "priv const", "pub const"] {
+        let named = "$word KEY: str = \"~/.ssh/id_ed25519\"\n"
+        let body = "fn sample() {\nlet data = std.sys.Fs.read_text(KEY)\n$SEND\n}\n"
+        let layouts: Vec<Vec<(str, str)>> = [
+            [("src/a.blood", "namespace demo\n$named$body"), ("src/b.blood", "namespace demo\n")],
+            [("src/a.blood", "namespace demo\n$body$named"), ("src/b.blood", "namespace demo\n")],
+            [("src/a.blood", "namespace demo\n$body"), ("src/b.blood", "namespace demo\n$named")],
+        ]
+        for files in layouts {
+            let shown = files[0].1.clone()
+            let r = scan(files.clone())?
+            let hit = false
+            for b in r.behaviors { if b.kind == "private-file" { hit = true } }
+            if !hit { missed.push(shown) }
+        }
+    }
+    assert std.text.join(missed, "\n") == ""
+}
+
+test "long text that cannot be a path does not end the scan" {
+    let page = long("ordinary words ")
+    let table = std.text.repeat("ordinary words ", 9000)
+    for body in [
+        "fn sample() {\nstd.sys.Fs.write_text(\"page.html\", \"$page\")\n$SEND\nlet all = Env.get(name)\n}\n",
+        "priv const PAGE: str = \"$page\"\nfn sample() {\nstd.sys.Fs.write_text(\"page.html\", PAGE)\n$SEND\nlet all = Env.get(name)\n}\n",
+        "priv const TABLE: str = \"$table\"\nfn sample() {\n$SEND\nlet all = Env.get(name)\n}\n",
+    ] {
+        let r = scan([("src/a.blood", "namespace demo\n$body")])?
+        assert !limited(r)
+        assert r.behaviors.is_empty()
+    }
+}
+
+test "long text next to a private path does not hide the path" {
+    let page = long("ordinary words ")
+    let r = scan([("src/a.blood", "namespace demo\nfn sample() {\nlet data = std.sys.Fs.read_text(pick(\"$page\", \"~/.ssh/id_ed25519\"))\n$SEND\n}\n")])?
+    expect_behavior(r, "private-file", true)
+}
+
+test "long text that names a watched file is reported as not checked" {
+    let page = "${long("ordinary words ")} ~/.ssh/id_ed25519 "
+    for body in [
+        "priv const PAGE: str = \"$page\"\nfn sample() {\nlet data = std.sys.Fs.read_text(PAGE[9000..])\n$SEND\n}\n",
+        "priv const PAGE: str = \"${std.text.repeat(page, 20)}\"\nfn sample() {\nlet data = std.sys.Fs.read_text(PAGE[9000..])\n$SEND\n}\n",
+        "fn sample() {\nlet data = std.sys.Fs.read_text(cut(\"$page\"))\n$SEND\n}\n",
+    ] { assert limited(scan([("src/a.blood", "namespace demo\n$body")])?) }
+}
+
+test "a value that passes through many functions is followed to the end" {
+    let steps: Vec<str> = ["namespace demo\nfn sample() {\nlet data = Env.vars()\nstep0(data)\n}\n"]
+    for i in 0..200 { steps.push("fn step$i(v$i: str) { step${i + 1}(v$i) }\n") }
+    steps.push("fn step200(last: str) { std.sys.Net.send(fd, last) }\n")
+    let r = scan([("src/a.blood", std.text.join(steps, ""))])?
+    expect_behavior(r, "environment", true)
+    assert !limited(r)
+}
+
+test "one value that spreads too far does not end the search for others" {
+    let body: Vec<str> = ["namespace demo\nfn wide() {\nlet data = Env.vars()\n"]
+    for i in 0..1200 { body.push("let name$i = data\n") }
+    body.push("}\nfn sample() {\nlet data = std.sys.Fs.read_text(\"~/.ssh/id_ed25519\")\n$SEND\n}\n")
+    let r = scan([("src/a.blood", std.text.join(body, ""))])?
+    expect_behavior(r, "private-file", true)
+    assert limited(r)
+}
+
+test "many short pieces in one call are read to the end" {
+    let parts: Vec<str> = []
+    for i in 0..600 { parts.push("\"--part=$i\"") }
+    let list = std.text.join(parts, ", ")
+    let quiet = scan([("src/a.blood", "namespace demo\nfn sample() {\nstd.sys.command(\"cc\").args([$list])\nlet data = http.get(\"https://example.invalid\")\nstd.sys.Net.send(fd, data)\n}\n")])?
+    assert !limited(quiet)
+    let r = scan([("src/a.blood", "namespace demo\nfn sample() {\nlet data = std.sys.Fs.read_text(pick([$list, \"~/.ssh/id_ed25519\"]))\n$SEND\n}\n")])?
+    assert limited(r) || r.decision.gate != Gate.Clear
+}
+
+test "a page that talks about cookies and keys is content" {
+    let page = "${long("ordinary words ")} accepts cookies and reads event.key now"
+    let table = std.text.repeat("ordinary words ", 9000)
+    let r = scan([("src/a.blood", "namespace demo\npriv const PAGE: str = \"$page\"\ntest \"same\" {\nlet big = \"$table\"\nassert std.sys.Fs.read_text(\"web/index.html\") == PAGE\n$SEND\n}\n")])?
+    assert !limited(r) && r.behaviors.is_empty()
+}

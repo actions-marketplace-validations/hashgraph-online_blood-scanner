@@ -43,3 +43,15 @@ test "arguments of a call on an unknown value still reach a function of that nam
     let src = "namespace demo\nstruct Box { priv kept: u64 }\nfn Box.relay(b: Box, data: str) { b.keep(data) }\nfn relay(data: str) { MockNetwork.post(data) }\nfn keep() {\n    for entry in MockEnv.vars() { demo.relay(entry) }\n}\n"
     expect_behavior(scan([("src/demo.blood", src)])?, "environment", true)
 }
+
+test "an own type held in a field is followed, and any other field is not" {
+    let call = loop_over("holder.outbox")
+    assert !sends("struct Holder {\n    priv ready: bool\n    priv outbox: Box\n}\nfn keep(mut holder: Holder) {\n$call")?
+    assert !sends("fn keep(mut holder: Holder) {\n${call}struct Holder { priv outbox: Box, priv ready: bool }\n")?
+    assert !sends("struct Outer { priv holder: Holder }\nstruct Holder { priv outbox: Box }\nfn keep(mut outer: Outer) {\n${loop_over("outer.holder.outbox")}")?
+    assert sends("struct Holder { priv outbox: other.Sender }\nfn keep(mut holder: Holder) {\n$call")?
+    assert sends("struct Holder { priv outbox: Option<Box> }\nfn keep(mut holder: Holder) {\n$call")?
+    assert sends("struct Holder { priv ready: bool }\nfn keep(mut holder: Holder) {\n$call")?
+    assert sends("struct Holder { priv outbox: Box }\nfn keep(mut holder: other.Holder) {\n$call")?
+    assert sends("struct Holder { priv outbox: Box }\nstruct Holder { priv outbox: other.Sender }\nfn keep(mut holder: Holder) {\n$call")?
+}

@@ -1,5 +1,18 @@
 # How often the rules are right
 
+## Following values in 0.17.0
+
+On 30 December 2026 we compared scanner 0.17.0 with 0.16.1 on 190 public Blood projects smaller than 20 MB. We used the comparison to improve the rules, so it is not an independent test.
+
+| Scanner | Incomplete |
+| --- | ---: |
+| 0.16.1 | 6 |
+| 0.17.0 | 1 |
+
+The five others are now checked in full, and none of them needs a review. No result changed for the remaining projects. The project that is still incomplete has a download whose text passes through more functions than one scan follows.
+
+Text longer than 4,096 bytes is treated as content, because no path is that long. If it names a file or folder that the scan watches and the program uses it as a path, the scan is reported as incomplete.
+
 ## Statement checks in 0.16.0
 
 On 29 December 2026 we compared ruleset 2.7.0 with scanner 0.15.2. We could not recover the original 205 snapshots. We used a replacement set of 205 and another 100, selected in a fixed order from the public topic. We read bounded snapshots offline. We used the comparison to improve the rules, so this is a development measurement.

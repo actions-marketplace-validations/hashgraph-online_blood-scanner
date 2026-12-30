@@ -6,9 +6,10 @@ namespace blood_scanner
 /// The package's own types, methods and constructors, for one owner each.
 pub struct OwnNames {
     known: std.SecureMap<str, bool>,
+    fields: std.SecureMap<str, str>,
 }
 
-pub fn OwnNames.new(key: std.crypto.SipKey) -> OwnNames { OwnNames { known: std.SecureMap.with_key(key) } }
+pub fn OwnNames.new(key: std.crypto.SipKey) -> OwnNames { OwnNames { known: std.SecureMap.with_key(key), fields: std.SecureMap.with_key(key) } }
 
 priv fn word_from(s: str, at: u64) -> str {
     let end = at
@@ -46,6 +47,37 @@ pub fn OwnNames.learn(mut names: OwnNames, owner: u64, code: str) {
         let name = word_from(parts[1], 0)
         let after = parts[1][name.len()..].trim()
         if after.is_empty() || after.starts_with("{") { names.known.insert("$owner:$name", true) }
+    }
+}
+
+/// The declared type of every field, read in order because a field stands below its struct's name.
+/// A type with parameters, or two structs of one name that disagree, gives "".
+pub fn OwnNames.learn_fields(mut names: OwnNames, rows: [FlowRow]) {
+    let inside = ""
+    let file: u64 = 0
+    for row in rows {
+        if row.file != file { inside = ""; file = row.file }
+        let body = row.code.clone()
+        let parts = row.code.split("struct ")
+        if parts.len() == 2 && !row.code.contains("fn ") {
+            inside = word_from(parts[1], 0)
+            let after = parts[1][inside.len()..].trim()
+            if !after.starts_with("{") { inside = ""; continue }
+            body = after[1..].clone()
+        } else if row.code.contains("fn ") || row.code.starts_with("test ") { inside = "" }
+        if inside.is_empty() { continue }
+        for field in body.split(",") {
+            let halves = field.split(": ")
+            if halves.len() < 2 { continue }
+            let name = halves[0].trim().split(" ")[halves[0].trim().split(" ").len() - 1].clone()
+            let declared = word_from(halves[1].trim(), 0)
+            let after = halves[1].trim()[declared.len()..].trim()
+            let kind = if after.is_empty() || after.starts_with("= ") { declared } else { "" }
+            let key = "${row.owner}:$inside.$name"
+            let earlier = names.fields.get_cloned_str(key) ?? kind
+            names.fields.insert(key, if earlier == kind { kind } else { "" })
+        }
+        if row.tail { inside = "" }
     }
 }
 
@@ -132,7 +164,8 @@ priv fn bound_type(names: OwnNames, row: FlowRow, name: str, cut: bool) -> Optio
 
 /// Whether `name.method(...)` on line `at` calls a method this package wrote for its own type.
 pub fn OwnNames.calls_own(names: OwnNames, rows: [FlowRow], at: u64, name: str, method: str, mut budget: u64) -> bool {
-    if name.is_empty() || name.contains(".") || !names.has_method(rows[at].owner, method) { return false }
+    if name.is_empty() || !names.has_method(rows[at].owner, method) { return false }
+    let steps = name.split(".")
     let own = "${rows[at].owner}:$name"
     let by_type = names.known.contains_str(own) && names.known.contains_str("$own.$method")
     let kind = ""
@@ -147,7 +180,7 @@ pub fn OwnNames.calls_own(names: OwnNames, rows: [FlowRow], at: u64, name: str, 
         budget -= cost
         // A type parameter or a value can carry the name of one of the package's types.
         if by_type && row.code.contains("fn ") && row.code.split("fn ")[1].split("(")[0].contains("<") { return false }
-        if bound_type(names, row, name, cut) is .Some(next) {
+        if bound_type(names, row, steps[0], cut) is .Some(next) {
             if next.is_empty() || (!kind.is_empty() && kind != next) { return false }
             kind = next.clone()
         }
@@ -155,6 +188,11 @@ pub fn OwnNames.calls_own(names: OwnNames, rows: [FlowRow], at: u64, name: str, 
         if row.code.contains("fn ") || row.code.starts_with("test ") { break }
     }
     if kind.is_empty() { return by_type }
+    // `value.field.method(...)`: the struct says what the field is.
+    for step in 1..steps.len() {
+        kind = names.fields.get_cloned_str("${rows[at].owner}:$kind.${steps[step]}") ?? ""
+        if kind.is_empty() { return false }
+    }
     names.known.contains_str("${rows[at].owner}:$kind") &&
         names.known.contains_str("${rows[at].owner}:$kind.$method")
 }

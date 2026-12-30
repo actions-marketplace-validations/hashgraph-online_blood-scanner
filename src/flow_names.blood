@@ -1,0 +1,151 @@
+/// Which calls read a file, send data or start a program. The names come from the standard
+/// library and the packages that ship with Blood 0.0.28.
+namespace blood_scanner
+
+/// Calls that open or read a file named by a path.
+pub const READS: [str; 17] = [
+    "read_text(", "read_text_os(", "read_into(", "read_into_os(", "read_bytes(", "read_file(", "read_os(",
+    "read_all(", "read_to_end(", "read_regular_bounded(", "read_regular_bounded_nofollow(",
+    "read_regular_bounded_fd(", "mmap_ro_os(", ".read(", ".open(", ".open_os(", ".open_mode_os(",
+]
+
+/// Methods whose name alone says that data leaves. One of the package's own methods can share it.
+pub const SENDS: [str; 38] = [
+    ".send(", ".send_bytes(", ".send_text(", ".request(", ".upload(", ".send_to(", ".send_from(", ".send_vectored2(",
+    // Requests and web sockets.
+    ".stream_request_body(", ".stream_request_sse(", ".execute_all(", ".execute_with_retry(", ".execute_with_redirects(",
+    ".execute_with_retry_and_redirects(", ".get_text_with_cancel(", ".send_binary(", ".send_ping(", ".send_pong(",
+    // HTTP/2, HTTP/3, QUIC and gRPC.
+    ".send_headers(", ".send_data(", ".send_trailers(", ".send_request(", ".send_request_bytes(", ".send_response(",
+    ".send_datagram(", ".stream_write(", ".stream_write_all(", ".send_last(", ".send_message(",
+    // Sockets.
+    ".send_all(", ".send_more(", ".sendfile(", ".try_sendfile_os(", ".push_send(", ".push_send_once(", ".push_send_retry(",
+    ".send_input(", ".send_close(",
+]
+
+/// Calls that send and whose short name means something else on another type.
+priv const NAMED_SENDS: [str; 8] = [
+    "http.Call.execute(", "http.Call.open(", "http.Client.open(", "HttpStream.open", "WsConn.connect(",
+    "WsConn.connect_with_roots(", "redis.Client.publish(", "http.Tls.write_some(",
+]
+
+/// Types that write to a connection. A file has methods with the same names.
+priv const CONNECTIONS: [str; 7] = [
+    "http.Socket", "tls.io.Stream", "http.TlsStream", "http.ReactorTlsStream", "http.Duplex",
+    "http.SocketTransport", "pg.TcpTransport",
+]
+
+priv const WRITES: [str; 4] = [".write(", ".write_all(", ".write_some(", ".write_pair("]
+
+pub fn any_of(s: str, parts: [str]) -> bool {
+    for part in parts { if s.contains(part) { return true } }
+    false
+}
+
+pub fn reads_file(code: str) -> bool { any_of(code, READS) }
+
+pub fn reads_environment(code: str) -> bool {
+    any_of(code, ["Env.snapshot(", "Env.vars_bytes(", "Env.all(", "Env.vars(", "Env.entries(", "Env.list(",
+        "sys.inherited_env(", "os.environ_bytes("]) ||
+        (code.contains("env_vars()") && identifies(code, "env_vars")) ||
+        (code.contains("environ()") && identifies(code, "environ"))
+}
+
+pub fn starts_process(code: str) -> bool {
+    any_of(code, ["Process.run(", "process.run(", "sys.run(", ".run_status(", ".command(", ".args(", ".spawn(", ".spawn_io(",
+        ".shell_command(", "Process.exec(", "process.exec(", "Command.new(", "Process.start(", "sys.exec_replace(",
+        "ProcSys.execve(", "sys.spawn_stdin(", "sys.spawn_stdout_raw(", "sys.argv_command("])
+}
+
+/// Generic collection operations and environment lookups share HTTP method names.
+priv fn calls_http(code: str) -> bool {
+    for receiver in ["Http", "Client", "Network", "http", "client", "request", "Request", "network"] {
+        if !code.contains(receiver) { continue }
+        for method in ["get", "post", "put", "patch", "delete", "execute", "head", "get_bytes", "get_text"] {
+            if code.contains("$receiver.$method(") { return true }
+        }
+    }
+    false
+}
+
+/// A send that no method of the package can be mistaken for.
+pub fn surely_sends(code: str) -> bool { any_of(code, NAMED_SENDS) || calls_http(code) }
+
+/// Whether a file could send anything at all, asked before its lines are followed.
+pub fn may_send(code: str) -> bool { surely_sends(code) || any_of(code, SENDS) || any_of(code, CONNECTIONS) }
+
+/// Types that hand a message to another part of the same program. Nothing leaves.
+priv const QUEUES: [str; 2] = ["std.sync.Channel", "ui.Cmds"]
+
+/// Whether a type annotation or a value starts with one of these types.
+priv fn names_type(rest: str, kinds: [str]) -> bool {
+    let t = rest.trim()
+    for kind in kinds {
+        if t.starts_with(kind) && (t.len() == kind.len() || !is_word_byte(t.byte(kind.len()))) { return true }
+    }
+    false
+}
+
+/// How often the function around line `at` gives `on` one of these types, and how often another.
+priv fn declared(rows: [FlowRow], at: u64, on: str, kinds: [str], mut budget: u64) -> (u64, u64) {
+    let same: u64 = 0
+    let other: u64 = 0
+    if on.is_empty() || on.contains(".") { return (0, 0) }
+    let i = at + 1
+    while i > 0 {
+        i -= 1
+        let row = rows[i]
+        if row.file != rows[at].file || row.scope != rows[at].scope { break }
+        let cost = 1 + row.code.len() / 256
+        if cost >= budget { budget = 0; return (0, 0) }
+        budget -= cost
+        for binding in ["$on: ", "let $on = "] {
+            let from: u64 = 0
+            while (try row.code.find_from(binding, from)) is .Ok(start) {
+                from = start + 1
+                if start > 0 && is_word_byte(row.code.byte(start - 1)) { continue }
+                if names_type(row.code[start + binding.len()..], kinds) { same += 1 } else { other += 1 }
+            }
+        }
+        let from: u64 = 0
+        while (try row.code.find_from(on, from)) is .Ok(start) {
+            let after = start + on.len()
+            from = start + 1
+            if start > 0 && (is_word_byte(row.code.byte(start - 1)) || row.code.byte(start - 1) == '.') { continue }
+            if after < row.code.len() && is_word_byte(row.code.byte(after)) { continue }
+            let prev = row.code[..start].trim()
+            if prev.ends_with("let") || prev.ends_with("mut") { continue }
+            let pos = after
+            while pos < row.code.len() && (row.code.byte(pos) == ' ' || row.code.byte(pos) == 9) { pos += 1 }
+            if pos < row.code.len() && row.code.byte(pos) == '=' && (pos + 1 >= row.code.len() || row.code.byte(pos + 1) != '=') {
+                if names_type(row.code[pos + 1..], kinds) { same += 1 } else { other += 1 }
+            }
+        }
+        let pattern = row.code.contains("=>") || row.code.contains(" is ")
+        let tuple_bind = (row.code.contains("let (") || row.code.contains("let mut (")) &&
+            (row.code.contains("($on,") || row.code.contains(", $on)") || row.code.contains(", $on,") || row.code.contains(",$on)") || row.code.contains(",$on,"))
+        if row.code.contains("for $on ") || (pattern && row.code.contains("($on)")) || tuple_bind { other += 1 }
+        if row.code.contains("fn ") || row.code.starts_with("test ") { break }
+    }
+    (same, other)
+}
+
+/// Whether line `at` writes to a value that its function names as a connection.
+pub fn writes_connection(rows: [FlowRow], at: u64, mut budget: u64) -> bool {
+    let code = rows[at].code.clone()
+    for call in WRITES {
+        let (dot, found) = try { (code.find(call)?, true) } catch { _ => (0u64, false) }
+        if !found { continue }
+        let on = receiver_before(code, dot)
+        if names_type(on, CONNECTIONS) { return true }
+        let (same, _) = declared(rows, at, on, CONNECTIONS, mut budget)
+        if same > 0 { return true }
+    }
+    false
+}
+
+/// Whether `on` is known to be a queue inside this program, and never anything else.
+pub fn is_queue(rows: [FlowRow], at: u64, on: str, mut budget: u64) -> bool {
+    let (same, other) = declared(rows, at, on, QUEUES, mut budget)
+    same > 0 && other == 0
+}

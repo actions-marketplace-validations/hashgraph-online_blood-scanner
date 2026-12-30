@@ -1,0 +1,127 @@
+/// The names Blood 0.0.28 gives to reading, sending and starting. One line of each kind.
+namespace blood_scanner
+
+priv const KEY: str = "\"~/.ssh/id_ed25519\""
+
+priv fn seen(body: str, kind: str) -> bool fails { ScanFault } {
+    let r = scan([("src/demo.blood", "namespace demo\nfn sample(mut on: demo.Any) {\n$body\n}\n")])?
+    for b in r.behaviors { if b.kind == kind { return true } }
+    false
+}
+
+priv fn check_all(lines: [str], kind: str) fails { ScanFault } {
+    let missed: Vec<str> = []
+    for line in lines { if !seen(line, kind)? { missed.push(line.clone()) } }
+    assert std.text.join(missed, "\n") == ""
+}
+
+test "every way to read a file by its path counts" {
+    let send = "std.sys.Net.send(fd, data)"
+    check_all([
+        "let data = std.sys.Fs.read_regular_bounded($KEY, 4096)\n$send",
+        "let data = std.sys.Fs.read_regular_bounded_nofollow($KEY, 4096)\n$send",
+        "let at = std.sys.Fs.open($KEY, how)\nlet data = std.sys.Fs.read_regular_bounded_fd(at, 4096)\n$send",
+        "let data = std.sys.Fs.read_os($KEY)\n$send",
+        "let data = std.sys.Fs.read_text_os($KEY)\n$send",
+        "let data = std.sys.Fs.mmap_ro_os($KEY)\n$send",
+        "let at = std.sys.Fs.open_os($KEY, how)\nlet data = read_some(at)\n$send",
+        "let data = std.bytes.Bytes.new()\nstd.sys.Fs.read_into_os($KEY, mut data)\n$send",
+    ], "private-file")?
+}
+
+test "both ways to list the environment count" {
+    check_all([
+        "let data = std.sys.inherited_env()\nstd.sys.Net.send(fd, data)",
+        "let data = std.os.environ_bytes()\nstd.sys.Net.send(fd, data)",
+    ], "environment")?
+}
+
+test "every way to send counts" {
+    let lines: Vec<str> = []
+    for call in [
+        "http.stream_request_body(data, config, each)", "http.stream_request_sse(data, config, each)",
+        "http.execute_with_retry(data, config)", "http.execute_with_redirects(data, config)",
+        "http.execute_with_retry_and_redirects(data, config, more)", "http.Client.execute_all(data, 4)",
+        "http.Call.execute(data)", "http.HttpStream.open(data, config)", "http.get_text(data, config)",
+        "http.get_text_with_cancel(data, config, stop)", "http.WsConn.connect(url, data, .None, config)",
+        "on.send_binary(data, 5)", "on.send_ping(data, 5)", "on.send_text(data, 5)",
+        "on.send_headers(3, data, true)", "on.send_data(3, data, true)", "on.send_request(data)",
+        "on.send_datagram(data)", "on.stream_write(3, data, true)", "on.stream_write_all(3, data, true)",
+        "on.send_last(sender, data)", "redis.Client.publish(on, name, data)",
+        "std.os.send_all(fd, data)", "std.os.send_more(fd, data)", "http.uring.push_send_once(ring, fd, data, 0, 1)",
+        "http.Socket.write_all(line, data, 5)", "tls.io.Stream.write(line, data)", "http.Tls.write_some(line, data)",
+    ] { lines.push("let data = Env.vars()\n$call") }
+    check_all(lines, "environment")?
+}
+
+test "a private file handed to a program counts for every way to start one" {
+    let lines: Vec<str> = []
+    for call in ["std.sys.exec_replace(path, data, env)", "std.sys.ProcSys.execve(path, data, env)", "std.sys.argv_command(data)"] {
+        lines.push("let data = Fs.read_text($KEY)\n$call")
+    }
+    check_all(lines, "private-file")?
+}
+
+priv fn writer(head: str) -> str {
+    "namespace demo\nfn other(fd: Fd) { std.sys.Net.send(fd, hello) }\n$head\nfor data in Env.vars() { line.write_all(data, 5) }\n}\n"
+}
+
+test "a write counts on a connection and not on a file" {
+    for head in ["fn sample(mut line: http.Socket) {", "fn sample() {\nlet line = http.Socket.from_fd(fd)?"] {
+        expect_behavior(scan([("src/demo.blood", writer(head))])?, "environment", true)
+    }
+    for head in ["fn sample(mut line: std.sys.File) {", "fn sample() {\nlet line = std.sys.File.create(path)?", "fn sample(mut line: http.SocketNames) {"] {
+        assert scan([("src/demo.blood", writer(head))])?.behaviors.is_empty()
+    }
+}
+
+test "a value handed over as mut or move is followed" {
+    for way in ["mut", "move"] {
+        let src = "namespace demo\nfn sample() {\nlet data = Env.vars()\nrecord($way data)\n}\nfn record($way item: Vec<str>) { http.execute_with_retry(item, config) }\n"
+        expect_behavior(scan([("src/demo.blood", src)])?, "environment", true)
+    }
+}
+
+test "building a request text sends nothing" {
+    assert !seen("let data = Env.vars()\nlet text = http.request_text(method, url, data, body)", "environment")?
+}
+
+test "a queue inside the program sends nothing away, and its content is followed" {
+    let stays = [
+        "fn sample(mut cmds: ui.Cmds<Msg>) {\nlet all = Env.vars()\ncmds.send(.Loaded(all))\n}",
+        "fn sample() {\nlet ch = std.sync.Channel.new<str>(4)\nlet all = Env.vars()\nch.send(all)\n}",
+    ]
+    for body in stays {
+        let r = scan([("src/demo.blood", "namespace demo\nfn other(fd: Fd) { std.sys.Net.send(fd, hello) }\n$body\n")])?
+        assert r.behaviors.is_empty()
+    }
+    let leaves = [
+        "fn sample() {\nlet ch = std.sync.Channel.new<str>(4)\nlet all = Env.vars()\nch.send(all)\nlet got = ch.recv()\nstd.sys.Net.send(fd, got)\n}",
+        "fn sample(mut cmds: ui.Cmds<Msg>, on: Option<Fd>) {\nlet all = Env.vars()\nif on is .Some(cmds) { cmds.send(all) }\n}",
+        "fn sample(mut cmds: web.Thing) {\nlet all = Env.vars()\ncmds.send(all)\n}",
+    ]
+    for body in leaves {
+        expect_behavior(scan([("src/demo.blood", "namespace demo\n$body\n")])?, "environment", true)
+    }
+}
+
+test "reassigning or destructuring a queue variable stops treating send as local" {
+    let leaves = [
+        "fn sample() {\nlet ch = std.sync.Channel.new<str>(4)\nlet all = Env.vars()\nch = socket\nch.send(all)\n}",
+        "fn sample(mut ch: std.sync.Channel<str>, socket: Fd) {\nlet all = Env.vars()\nch = socket\nch.send(all)\n}",
+        "fn sample() {\nlet ch = std.sync.Channel.new<str>(4)\nlet all = Env.vars()\nlet (ch, other) = make_pair()\nch.send(all)\n}",
+        "fn sample(mut ch: ui.Cmds<Msg>, other: Fd) {\nlet all = Env.vars()\nlet (_, ch) = make_pair()\nch.send(all)\n}",
+    ]
+    for body in leaves {
+        expect_behavior(scan([("src/demo.blood", "namespace demo\n$body\n")])?, "environment", true)
+    }
+
+    let stays = [
+        "fn sample(mut ch: std.sync.Channel<str>, other: std.sync.Channel<str>) {\nlet all = Env.vars()\nif ch == other { ch.send(all) }\n}",
+        "fn sample() {\nlet ch = std.sync.Channel.new<str>(4)\nlet all = Env.vars()\nch = std.sync.Channel.new<str>(8)\nch.send(all)\n}",
+    ]
+    for body in stays {
+        let r = scan([("src/demo.blood", "namespace demo\nfn other_fn(fd: Fd) { std.sys.Net.send(fd, hello) }\n$body\n")])?
+        assert r.behaviors.is_empty()
+    }
+}
