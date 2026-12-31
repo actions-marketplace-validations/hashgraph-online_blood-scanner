@@ -65,7 +65,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - uses: hashgraph-online/blood-scanner@15708c8661dd24979aca816efe28253def9df32d # action-v0.18.1
+      - uses: hashgraph-online/blood-scanner@acb19c7117d923c457df0bb40585e21babcf24e8 # action-v0.19.0
         with:
           plugin_dir: .
           min_score: 0
@@ -205,7 +205,7 @@ If a check is wrong about your code, [report the wrong finding](https://github.c
 ### Add it to a Blood project
 
 ```sh
-blood pkg add github:hashgraph-online/blood-scanner@v0.18.1 --name blood_scanner --caps Fs
+blood pkg add github:hashgraph-online/blood-scanner@v0.19.0 --name blood_scanner --caps Fs
 ```
 
 `--caps Fs` lets the library read files, which is all it asks for. See [Use it as a library](#use-it-as-a-library).
@@ -215,7 +215,7 @@ blood pkg add github:hashgraph-online/blood-scanner@v0.18.1 --name blood_scanner
 Files for Linux (x86-64 and arm64) and macOS (arm64) are on the [releases page](https://github.com/hashgraph-online/blood-scanner/releases). This gets the one for macOS and checks that this repository's release workflow built it:
 
 ```sh
-gh release download v0.18.1 --repo hashgraph-online/blood-scanner --pattern blood-scanner-macos-arm64
+gh release download v0.19.0 --repo hashgraph-online/blood-scanner --pattern blood-scanner-macos-arm64
 gh attestation verify blood-scanner-macos-arm64 --repo hashgraph-online/blood-scanner
 install -m 755 blood-scanner-macos-arm64 ./blood-scanner
 ```
@@ -225,11 +225,21 @@ install -m 755 blood-scanner-macos-arm64 ./blood-scanner
 The scanner is built and tested with one exact Blood version: `0.0.28`. Get it from the [Blood releases page](https://github.com/anomalyco/blood/releases/tag/v0.0.28), then:
 
 ```sh
-git clone --branch v0.18.1 https://github.com/hashgraph-online/blood-scanner
+git clone --branch v0.19.0 https://github.com/hashgraph-online/blood-scanner
 cd blood-scanner
 blood pkg fetch
 blood build blood_scanner_cli.main --release -o ./blood-scanner
 ```
+
+There is no ready-made file for Windows, and CI does not test the scanner there. It has been built and used on Windows 11 x64 with Blood `0.0.28` and [LLVM](https://github.com/llvm/llvm-project/releases) 23.1.7. In PowerShell, in the cloned folder:
+
+```powershell
+$env:BLOOD_CC = "C:\Program Files\LLVM\bin\clang.exe"
+blood pkg fetch
+blood build blood_scanner_cli.main --release -o blood-scanner.exe
+```
+
+If Blood says `git executable not found`, add Git to `PATH` or set `BLOOD_GIT` to the full path of `git.exe`.
 
 ## Use
 
@@ -493,7 +503,9 @@ blood check --all-errors
 blood test
 ```
 
-If linking fails on macOS with the 27.x SDK, set `SDKROOT` to an older SDK or `BLOOD_CC` to a Homebrew LLVM `clang`.
+If linking fails on macOS with the 27.x SDK, set `SDKROOT` to an older SDK, `BLOOD_CC` to a Homebrew LLVM `clang`, or both.
+
+[CONTRIBUTING.md](CONTRIBUTING.md) explains how to report a wrong finding, change a rule and send a pull request.
 
 ## License
 
