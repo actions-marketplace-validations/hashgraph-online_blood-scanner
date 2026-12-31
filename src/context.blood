@@ -172,13 +172,13 @@ priv fn Uses.read(mut u: Uses, code: str, space: str, spaces: std.SecureMap<str,
     }
 }
 
-/// A file is test code when its name or its batch says so, it holds at least one test, and no
-/// shipped file uses anything it declares.
+/// A file is test code when its name or its batch says so, it holds at least one test or nothing
+/// but data, and no shipped file uses anything it declares.
 priv fn Project.find_test_files(p: Project, snap: Snapshot) -> Vec<str> {
     let named: Vec<str> = []
     for s in p.sources {
         let why = ""
-        if !s.layers.tests.is_empty() && !s.layers.malformed {
+        if (!s.layers.tests.is_empty() || only_data(s)) && !s.layers.malformed {
             if has_test_name(s.path) {
                 why = "a test file name"
             } else if p.owner(s.path) is .Some(m) {
@@ -210,10 +210,14 @@ priv fn Project.find_test_files(p: Project, snap: Snapshot) -> Vec<str> {
         for n in declared_names(file.layers.code) {
             if uses.local.contains_str("${file.space} $n") || uses.outside.contains_str("$tail.$n") { used = true }
         }
-        out.push(if used { "" } else { "The file has ${named[i]}, holds tests, and no shipped file uses it." })
+        let holds = if file.layers.tests.is_empty() { "holds only data" } else { "holds tests" }
+        out.push(if used { "" } else { "The file has ${named[i]}, $holds, and no shipped file uses it." })
     }
     out
 }
+
+/// Whether the file declares values and nothing that can run: no call, no body, no type.
+priv fn only_data(s: SourceFile) -> bool { !s.layers.code.contains("(") && !s.layers.code.contains("{") }
 
 priv fn last_part(space: str) -> str {
     let i = space.len()

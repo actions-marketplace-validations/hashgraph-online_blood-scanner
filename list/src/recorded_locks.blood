@@ -2,13 +2,240 @@
 /// consult a registry, or choose a newer tag for a missing revision.
 namespace blood_scanner_list
 
-priv fn committed_file(dir: str, commit: str, path: str) -> Option<str> needs { std.sys.Process, std.sys.Env } {
-    let .Some(info) = alone("git", ["-C", dir.clone(), "ls-tree", "--format=%(objectmode) %(objectname) %(objectsize)", commit.clone(), "--", path.clone()], CLONE_LIMIT_NS, [0]) else { return .None }
-    let fields = info.trim().split(" ")
-    if fields.len() != 3 || (fields[0] != "100644" && fields[0] != "100755") || !is_commit(fields[1]) { return .None }
-    let size = try { fields[2].parse_u64()? } catch { _ => return .None }
-    if size > 262144 { return .None }
-    alone("git", ["-C", dir.clone(), "cat-file", "blob", fields[1].clone()], CLONE_LIMIT_NS, [0])
+const MAX_ROWS: u64 = 128
+const MAX_LOCKED: u64 = 256
+const MAX_MEMBERS: u64 = 1024
+const GAPS: [str; 7] = ["no-lock", "stale-lock", "outside-folder", "unknown-source", "other-host", "too-large", "unreadable"]
+
+priv struct Member {
+    name: str,
+    folder: str,
+}
+
+/// The Blood files of one commit. Links and submodules are not in it.
+pub struct Tree {
+    dir: str,
+    /// Path and size, sorted by path.
+    files: Vec<(str, u64)>,
+    /// The members of the workspaces looked at so far, by folder of the workspace.
+    members: Map<str, Vec<Member>>,
+}
+
+pub fn read_tree(dir: str, commit: str) -> Option<Tree> needs { std.sys.Process, std.sys.Env } {
+    let .Some(all) = alone("git", ["-C", dir.clone(), "ls-tree", "-r", "--format=%(objectmode) %(objectsize) %(path)", commit.clone()], CLONE_LIMIT_NS, [0]) else { return .None }
+    let files: Vec<(str, u64)> = []
+    for line in all.split("\n") {
+        if !line.starts_with("100644 ") && !line.starts_with("100755 ") { continue }
+        let rest = line[7..].clone()
+        let .Ok(gap) = try rest.find(" ") else { continue }
+        let path = rest[gap + 1..].clone()
+        let name = blood_scanner.base_name(path)
+        if name != "package.blood" && name != "workspace.blood" && name != "package.lock" { continue }
+        let size = try { rest[..gap].parse_u64()? } catch { _ => continue }
+        files.push((path, size))
+    }
+    files.sort_by_key(|f| f.0.clone())
+    .Some(Tree { dir: dir.clone(), files, members: Map.new() })
+}
+
+priv fn beside(folder: str, name: str) -> str { if folder.is_empty() { name.clone() } else { "$folder/$name" } }
+
+priv fn Tree.size(tree: Tree, path: str) -> Option<u64> {
+    let lo: u64 = 0
+    let hi = tree.files.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if tree.files[mid].0 < path { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < tree.files.len() && tree.files[lo].0 == path { .Some(tree.files[lo].1) } else { .None }
+}
+
+/// Reads a file of the commit. The caller has asked whether it is there.
+priv fn Tree.read(tree: Tree, path: str) -> Option<str> needs { std.sys.Fs } {
+    if (tree.size(path) ?? 262145) > 262144 { return .None }
+    (try std.sys.Fs.read_text("${tree.dir}/$path")).ok()
+}
+
+priv fn Tree.package(tree: Tree, folder: str) -> Option<blood_scanner.Manifest> needs { std.sys.Fs } {
+    let path = beside(folder, "package.blood")
+    let .Some(source) = tree.read(path) else { return .None }
+    (try blood_scanner.read_manifest(path, source)).ok()
+}
+
+/// Whether the workspace in `at` lists the package in `folder`.
+priv fn lists(patterns: [str], at: str, folder: str) -> bool {
+    let place = if at == folder { "." } else if at.is_empty() { folder.clone() } else { folder[at.len() + 1..].clone() }
+    for pattern in patterns {
+        let want = pattern.clone()
+        while want.starts_with("./") { want = want[2..].clone() }
+        while want.ends_with("/") { want = want[..want.len() - 1].clone() }
+        if place == "." { if want == "." { return true } } else if blood_scanner.glob_match(want, place) { return true }
+    }
+    false
+}
+
+/// The folder of the nearest workspace that lists the package, as Blood looks for it.
+priv fn Tree.workspace(tree: Tree, folder: str) -> Option<str> needs { std.sys.Fs } {
+    let at = folder.clone()
+    loop {
+        if tree.read(beside(at, "workspace.blood")) is .Some(source) {
+            if (try blood_scanner.read_workspace(source)) is .Ok(found) {
+                if lists(found.members, at, folder) { return .Some(at) }
+            }
+        }
+        if at.is_empty() { return .None }
+        at = blood_scanner.dir_name(at)
+    }
+}
+
+/// The folder of the one member with this name. `.None` if none or several have it.
+priv fn Tree.member(mut tree: Tree, at: str, name: str) -> Option<str> needs { std.sys.Fs } {
+    if !tree.members.contains(at) {
+        let found: Vec<Member> = []
+        let source = tree.read(beside(at, "workspace.blood")) ?? ""
+        if (try blood_scanner.read_workspace(source)) is .Ok(w) {
+            for f in tree.files {
+                if found.len() >= MAX_MEMBERS { break }
+                if blood_scanner.base_name(f.0) != "package.blood" { continue }
+                let folder = blood_scanner.dir_name(f.0)
+                if !at.is_empty() && folder != at && !folder.starts_with("$at/") { continue }
+                if !lists(w.members, at, folder) { continue }
+                if tree.package(folder) is .Some(m) { found.push(Member { name: m.name, folder }) }
+            }
+        }
+        tree.members.insert(at.clone(), found)
+    }
+    let result: Option<str> = .None
+    for m in tree.members.lookup(at) ?? [] {
+        if m.name != name { continue }
+        if result is .Some(_) { return .None }
+        result = .Some(m.folder.clone())
+    }
+    result
+}
+
+/// `path` seen from `folder`, or `.None` if it leaves the repository.
+fn inside(folder: str, path: str) -> Option<str> {
+    if path.is_empty() || path.starts_with("/") || path.contains("\\") { return .None }
+    let parts: Vec<str> = if folder.is_empty() { [] } else { folder.split("/") }
+    for piece in path.split("/") {
+        if piece.is_empty() || piece == "." { continue }
+        if piece != ".." { parts.push(piece.clone()); continue }
+        if parts.is_empty() { return .None }
+        parts.truncate(parts.len() - 1)
+    }
+    let out = std.text.join(parts, "/")
+    if out.is_empty() || is_folder(out) { .Some(out) } else { .None }
+}
+
+/// What a package installs, and the first thing that could not be followed.
+pub struct Locked {
+    rows: Vec<Json>,
+    names: Vec<str>,
+    gap: Json,
+}
+
+priv fn gap_of(code: str, name: str) -> Json {
+    Json.Object([("code", text(code)), ("name", text(if made_of(name, 1, 128, "._-", false) { name } else { "" }))])
+}
+
+priv fn Locked.miss(mut out: Locked, code: str, name: str) {
+    if out.gap is .Null { out.gap = gap_of(code, name) }
+}
+
+/// Adds one dependency. False if it was there before or cannot be written down.
+priv fn Locked.add(mut out: Locked, name: str, repo: str, commit: str, folder: str, parent: str) -> bool {
+    if out.names.contains(name) { return false }
+    if out.rows.len() >= MAX_ROWS { out.miss("too-large", name); return false }
+    let .Ok(row) = try locked_row(name, repo, commit, folder, parent) else { out.miss("unknown-source", name); return false }
+    out.names.push(name.clone())
+    out.rows.push(row)
+    true
+}
+
+priv struct Want {
+    name: str,
+    parent: str,
+    /// Set for a folder of this repository. Everything else is in the lock file.
+    folder: Option<str>,
+}
+
+pub fn recorded_locks(mut tree: Tree, repository: str, commit: str, folder: str) -> Locked needs { std.sys.Fs } {
+    let out = Locked { rows: [], names: [], gap: .Null }
+    let workspace = tree.workspace(folder)
+    let at = workspace ?? folder
+    let lock_path = beside(at, "package.lock")
+    let locked: Vec<blood_scanner.LockEntry> = []
+    // Why nothing can be looked up in the lock file, if so.
+    let refused = ""
+    if tree.size(lock_path) is .None { refused = "no-lock" }
+    else if (tree.size(lock_path) ?? 0) > 262144 { refused = "too-large" }
+    else if (try blood_scanner.read_lock(tree.read(lock_path) ?? "")) is .Ok(entries) {
+        if entries.len() > MAX_LOCKED { refused = "too-large" } else { locked = entries }
+    } else { refused = "unreadable" }
+
+    let work: Vec<Want> = [Want { name: "", parent: "", folder: .Some(folder.clone()) }]
+    let next: u64 = 0
+    while next < work.len() {
+        let want = work[next].clone()
+        next += 1
+        if want.folder is .Some(own) {
+            if next > 1 && (own == folder || !out.add(want.name, repository, commit, own, want.parent)) { continue }
+            let .Some(pkg) = tree.package(own) else { out.miss("unreadable", want.name); continue }
+            for d in pkg.deps {
+                if d.only_tests { continue }
+                let place: Option<str> = .None
+                match d.source {
+                    .Git | .Toolchain => {},
+                    .Unknown => { out.miss("unknown-source", d.name); continue },
+                    .Path => {
+                        place = inside(own, d.path)
+                        let there = if place is .Some(p) { tree.size(beside(p, "package.blood")) is .Some(_) } else { false }
+                        if !there { out.miss("outside-folder", d.name); continue }
+                    },
+                    .Local => {
+                        if workspace is .Some(w) { place = tree.member(w, d.name) }
+                        if place is .None { out.miss("unknown-source", d.name); continue }
+                    },
+                }
+                work.push(Want { name: d.name.clone(), parent: want.name.clone(), folder: place })
+            }
+            continue
+        }
+        if out.names.contains(want.name) { continue }
+        if !refused.is_empty() { out.miss(refused, want.name); continue }
+        let found: Option<u64> = .None
+        let twice = false
+        for i in 0..locked.len() {
+            if locked[i].name != want.name { continue }
+            if found is .Some(_) { twice = true }
+            found = .Some(i)
+        }
+        let .Some(i) = found else {
+            // A downloaded package may name one that this workspace holds.
+            let place: Option<str> = .None
+            if workspace is .Some(w) { place = tree.member(w, want.name) }
+            if place is .Some(_) { work.push(Want { name: want.name, parent: want.parent, folder: place }) }
+            else { out.miss("stale-lock", want.name) }
+            continue
+        }
+        if twice { out.miss("stale-lock", want.name); continue }
+        let url = blood_scanner.plain_url(locked[i].url)
+        if !url.starts_with("github.com/") { out.miss("other-host", want.name); continue }
+        if !out.add(want.name, url[11..].clone(), locked[i].commit, locked[i].path, want.parent) { continue }
+        for child in locked[i].deps {
+            if !out.names.contains(child) && work.len() < 4096 { work.push(Want { name: child.clone(), parent: want.name.clone(), folder: .None }) }
+        }
+    }
+    out
+}
+
+pub fn checked_gap(item: std.json.Value) -> Json fails { Unread } {
+    let gap = value_at(item, "gap")
+    if gap is .Null { return .Null }
+    let code = text_at(gap, "code") ?? ""
+    if !is_known(code, GAPS[..]) { fail Unread { why: "invalid dependency gap" } }
+    gap_of(code, text_at(gap, "name") ?? "")
 }
 
 priv fn locked_row(name: str, repo: str, commit: str, folder: str, parent: str) -> Json fails { Unread } {
@@ -17,48 +244,6 @@ priv fn locked_row(name: str, repo: str, commit: str, folder: str, parent: str) 
         fail Unread { why: "invalid dependency identity" }
     }
     Json.Object([("name", text(name)), ("repository", text(repo)), ("revision", text(commit)), ("folder", text(folder)), ("parent", text(parent))])
-}
-
-pub fn recorded_locks(dir: str, at: FolderScan, path: str) -> Json needs { std.sys.Process, std.sys.Env } {
-    let .Some(source) = committed_file(dir, at.commit, path) else { return .Null }
-    let .Ok(pkg) = try blood_scanner.read_manifest(path, source) else { return .Null }
-    let names: Vec<str> = []
-    let parents: Vec<str> = []
-    for d in pkg.deps {
-        if d.only_tests { continue }
-        if d.source is .Path || d.source is .Local || d.source is .Unknown { return .Null }
-        names.push(d.name.clone())
-        parents.push("")
-    }
-    if names.is_empty() { return Json.List([]) }
-    let local = if at.path.is_empty() { "package.lock" } else { "${at.path}/package.lock" }
-    let raw = committed_file(dir, at.commit, local)
-    if raw is .None && !at.path.is_empty() { raw = committed_file(dir, at.commit, "package.lock") }
-    let .Some(body) = raw else { return .Null }
-    let .Ok(lock) = try blood_scanner.read_lock(body) else { return .Null }
-    if lock.len() > 256 { return .Null }
-    let rows: Vec<Json> = []
-    let i: u64 = 0
-    while i < names.len() {
-        if names.len() > 128 { return .Null }
-        let name = names[i].clone()
-        let found = false
-        for dep in lock {
-            if dep.name != name { continue }
-            if found { return .Null }
-            found = true
-            let url = blood_scanner.plain_url(dep.url)
-            if !url.starts_with("github.com/") { return .Null }
-            let .Ok(row) = try locked_row(name, url[11..].clone(), dep.commit, dep.path, parents[i]) else { return .Null }
-            rows.push(row)
-            for child in dep.deps {
-                if !names.contains(child) { names.push(child.clone()); parents.push(name.clone()) }
-            }
-        }
-        if !found { return .Null }
-        i += 1
-    }
-    Json.List(rows)
 }
 
 pub fn checked_locks(item: std.json.Value) -> Json fails { Unread } {

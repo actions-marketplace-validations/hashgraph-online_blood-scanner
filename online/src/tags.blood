@@ -40,13 +40,17 @@ pub fn check_tag(e: blood_scanner.LockEntry, protocol: str) -> TagState needs { 
     }
 }
 
-pub fn run_verify(target: str, protocol: str) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { Trouble } {
+pub fn read_locked(target: str) -> Vec<blood_scanner.LockEntry> needs { std.sys.Fs } fails { Trouble } {
     let text = try { std.sys.Fs.read_text("$target/package.lock")? } catch {
         _ => fail Trouble { message: "no readable package.lock in \"$target\"" },
     }
-    let entries = try { blood_scanner.read_lock(text)? } catch {
+    try { blood_scanner.read_lock(text)? } catch {
         blood_scanner.DataRefused { line, why } => fail Trouble { message: "package.lock line $line: $why" },
     }
+}
+
+pub fn run_verify(target: str, protocol: str) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { Trouble } {
+    let entries = read_locked(target)?
     let (same, bad, unknown): (u64, u64, u64) = (0, 0, 0)
     for e in entries {
         // A commit pin cannot move, and a folder has no tag.

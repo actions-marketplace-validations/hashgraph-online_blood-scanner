@@ -41,12 +41,13 @@ priv fn checked_entry(item: std.json.Value, id: str) -> Json fails { Unread } {
     let gate = text_at(item, "gate") ?? ""
     let .Some(complete) = value_at(item, "complete").as_bool() else { fail Unread { why: "missing coverage" } }
     let .Some(only) = value_at(item, "behaviorOnly").as_bool() else { fail Unread { why: "missing review source" } }
-    if keys.len() != 10 || (only && gate != "review") || !is_version(version) || !is_digest(rules) || !is_digest(digest) || !is_known(gate, GATES[..]) || (!complete && gate != "unknown" && gate != "blocked") {
+    if keys.len() != 12 || (only && gate != "review") || !is_version(version) || !is_digest(rules) || !is_digest(digest) || !is_known(gate, GATES[..]) || (!complete && gate != "unknown" && gate != "blocked") {
         fail Unread { why: "invalid recorded result" }
     }
     Json.Object([
-        ("locked", checked_locks(item)?),
+        ("locked", checked_locks(item)?), ("gap", checked_gap(item)?),
         ("behaviorOnly", Json.Bool(only)),
+        ("findings", checked_reasons(item)?),
         ("guard", checked_guard(item)?),
         ("behaviors", observations(item)?),
         ("id", text(id)), ("version", text(version)), ("rules", text(rules)),

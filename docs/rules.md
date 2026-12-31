@@ -1,6 +1,6 @@
 # Rules
 
-Ruleset 2.7.0. Refresh this page with `blood-scanner lint --list-rules --format markdown`.
+Ruleset 2.8.0. Refresh this page with `blood-scanner lint --list-rules --format markdown`.
 
 | Rule | Severity | Finds |
 | --- | --- | --- |

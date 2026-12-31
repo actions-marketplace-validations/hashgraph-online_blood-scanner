@@ -174,6 +174,10 @@ pub fn is_made_value(value: str) -> bool {
         if kind != 0 && last != 0 && kind != last { switches += 1 }
         last = kind
     }
+    // The name of a document or a picture.
+    for end in [".txt", ".md", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".pdf", ".html", ".css", ".csv"] {
+        if low.ends_with(end) { return false }
+    }
     // A number written in base sixteen: a status code, or the public address of a contract.
     if low.starts_with("0x") && value.len() <= 42 { return false }
     kinds[3] && (kinds[1] || kinds[2]) && switches >= 3
@@ -216,6 +220,18 @@ pub fn is_placeholder(matched: str) -> bool {
     for i in 1..low.len() {
         run = if low.byte(i) == low.byte(i - 1) { run + 1 } else { 1 }
         if run == 12 { return true }
+    }
+    counts_up(low)
+}
+
+/// Ten letters or digits in their usual order, such as the alphabet or `1234567890`. Issued keys are random.
+priv fn counts_up(low: str) -> bool {
+    let run: u64 = 1
+    for i in 1..low.len() {
+        let (before, b) = (low.byte(i - 1), low.byte(i))
+        let next = (is_word_byte(before) && is_word_byte(b) && before != '_' && b == before + 1) || (before == '9' && (b == '0' || b == 'a')) || (before == 'z' && b == '0')
+        run = if next { run + 1 } else { 1 }
+        if run == 10 { return true }
     }
     false
 }

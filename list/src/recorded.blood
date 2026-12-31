@@ -3,6 +3,8 @@ namespace blood_scanner_list
 
 const RUN_PLAN: str = "blood-recorded-plan.v1"
 const RUN_RESULTS: str = "blood-recorded-results.v1"
+/// Findings sent with one result.
+pub const MAX_REASONS: u64 = 20
 
 priv struct RecordedEntry {
     id: str,
@@ -44,7 +46,7 @@ priv fn missed_entry(id: str, reason: str) -> Json {
     Json.Object([("id", text(id)), ("reason", text(reason))])
 }
 
-priv fn recorded_result(entry: RecordedEntry, dir: str, scanner: str, tool: str, file: str, runtime: Runtime) -> Json needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Unread } {
+priv fn recorded_result(entry: RecordedEntry, dir: str, mut tree: Tree, scanner: str, tool: str, file: str, runtime: Runtime) -> Json needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Unread } {
     let at = entry.at
     let path = if at.path.is_empty() { "package.blood" } else { "${at.path}/package.blood" }
     let mode = alone("git", ["-C", dir.clone(), "ls-tree", at.commit.clone(), "--", path.clone()], CLONE_LIMIT_NS, [0]) ?? ""
@@ -55,15 +57,36 @@ priv fn recorded_result(entry: RecordedEntry, dir: str, scanner: str, tool: str,
     if !binds_report(doc, entry.repository, at.commit, at.path) { return missed_entry(entry.id, "identity-mismatch") }
     let record = try { read_record(doc, at.commit)? } catch { _ => return missed_entry(entry.id, "not-scanned") }
     let native = record.failed.contains("NATIVE_BINARY_COMMITTED") && (record.failed.contains("FFI_SELF") || record.failed.contains("FFI_DEP"))
+    let locked = recorded_locks(mut tree, entry.repository, at.commit, at.path)
     Json.Object([
-        ("locked", recorded_locks(dir, at, path)),
+        ("locked", Json.List(locked.rows)), ("gap", locked.gap),
         ("behaviorOnly", Json.Bool(record.gate == "review" && record.counts[1] == 0 && !native)),
+        ("findings", reason_rows(doc, record.failed, record.gate, native)),
         ("guard", assess_folder(runtime, if at.path.is_empty() { dir.clone() } else { "$dir/${at.path}" })),
         ("behaviors", observations(doc)?),
         ("id", text(entry.id)), ("version", text(record.scanner_version)),
         ("rules", text(record.ruleset_digest)), ("digest", text(record.result_hash)),
         ("complete", Json.Bool(record.complete)), ("gate", text(record.gate)),
     ])
+}
+
+/// The findings behind a review or a stop, with the scanner's own title for each rule.
+priv fn reason_rows(doc: std.json.Value, failed: Vec<str>, gate: str, native: bool) -> Json {
+    let rows: Vec<Json> = []
+    if gate != "review" && gate != "blocked" { return Json.List(rows) }
+    for f in read_findings(value_at(doc, "evidence"), failed) {
+        let decides = f.severity == "critical" || f.severity == "high" || (native && f.rule == "NATIVE_BINARY_COMMITTED")
+        if !decides || rows.len() == MAX_REASONS { continue }
+        let title = rule_title(doc, f.rule)
+        if valid_detail(f.rule, f.file, title) { rows.push(guard_row(f.rule, f.file, f.line, title)) }
+    }
+    Json.List(rows)
+}
+
+priv fn rule_title(doc: std.json.Value, id: str) -> str {
+    let .Some(rules) = items_of(value_at(doc, "rules")) else { return "" }
+    for r in rules { if text_at(r, "id") == .Some(id.clone()) { return text_at(r, "title") ?? "" } }
+    ""
 }
 
 pub fn recorded_scan(words: [str]) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { Usage, Unread } {
@@ -85,6 +108,7 @@ pub fn recorded_scan(words: [str]) -> u8 needs { std.sys.Fs, std.sys.Process, st
     let previous = ""
     let dir = ""
     let ready = false
+    let tree = Tree { dir: "", files: [], members: Map.new() }
     // Reserve space for one explicit failure per remaining id and the envelope.
     // One oversized project must not make the entire run unreportable.
     let remaining = MAX_BODY_BYTES - 256 - 128 * plan.entries.len()
@@ -93,10 +117,13 @@ pub fn recorded_scan(words: [str]) -> u8 needs { std.sys.Fs, std.sys.Process, st
         let key = "${entry.repository}@${entry.at.commit}"
         if key != previous {
             dir = "$work/revision-${rows.len()}"
-            ready = checkout_revision(entry.repository, entry.at.commit, dir)
+            ready = false
+            if checkout_revision(entry.repository, entry.at.commit, dir) {
+                if read_tree(dir, entry.at.commit) is .Some(found) { tree = found; ready = true }
+            }
             previous = key
         }
-        let result = if ready { recorded_result(entry, dir, scanner, tool, "$work/report.json", runtime)? } else { missed_entry(entry.id, "not-cloned") }
+        let result = if ready { recorded_result(entry, dir, mut tree, scanner, tool, "$work/report.json", runtime)? } else { missed_entry(entry.id, "not-cloned") }
         let size = render(result).len() + 1
         if size > remaining + 128 {
             result = missed_entry(entry.id, "too-large")

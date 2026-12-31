@@ -86,6 +86,60 @@ pub fn is_script_file(path: str) -> bool {
         || path.ends_with(".yaml") || path.ends_with(".mk") || name == "Makefile" || name == "justfile" || name.starts_with("Dockerfile")
 }
 
+/// Whether the text at `at` is only written into a note, as in `cat > notes.md <<EOF`. Text that
+/// the shell expands, and a note that any line hands to a shell, still count as a script.
+priv fn is_written_note(file: str, at: u64) -> bool {
+    let (mark, note, quoted) = ("", "", false)
+    let start: u64 = 0
+    for line in file.split("\n") {
+        let end = start + line.len()
+        if !mark.is_empty() {
+            if line.trim() == mark {
+                mark = ""
+            } else if at >= start && at <= end {
+                return !line.contains("$(") && !note.is_empty() && !is_run(file, note)
+            } else if line.contains("$(") || (!quoted && std.text.replace(line, "\\`", "").contains("`")) {
+                note = ""
+            }
+        } else if at <= end {
+            return false
+        } else {
+            let t = line.trim()
+            let parts = t.split("<<")
+            if parts.len() == 2 && (t.starts_with("cat ") || t.starts_with("cat>")) && !t.contains("|") && !t.contains(";") && !t.contains("&") {
+                let word = parts[1].split(" ")[0].clone()
+                if word.starts_with("-") { word = word[1..word.len()].clone() }
+                quoted = word.starts_with("'") || word.starts_with("\"")
+                mark = bare(word)
+                note = ""
+                for piece in t.split(" ") {
+                    let name = bare(std.text.replace(piece, ">", ""))
+                    if name.ends_with(".md") || name.ends_with(".txt") { note = name }
+                }
+            }
+        }
+        start = end + 1
+    }
+    false
+}
+
+priv fn bare(s: str) -> str { std.text.replace(std.text.replace(s, "\"", ""), "'", "") }
+
+/// Whether a line of the script names the note next to a program that could run it.
+priv fn is_run(file: str, note: str) -> bool {
+    for line in file.split("\n") {
+        if !line.contains(note) || line.contains("<<") { continue }
+        for piece in line.split(" ") {
+            let word = bare(piece)
+            match word {
+                "." | "source" | "eval" | "chmod" | "env" => return true,
+                _ => if word.ends_with("sh") && word != "gh" { return true },
+            }
+        }
+    }
+    false
+}
+
 priv fn check_shell(snap: Snapshot, p: Project, pats: Patterns, mut out: Ledger) {
     for i in 0..p.sources.len() {
         let s = p.sources[i]
@@ -111,7 +165,7 @@ priv fn check_shell(snap: Snapshot, p: Project, pats: Patterns, mut out: Ledger)
         if hits.is_empty() { continue }
         let lines = LineIndex.of(f.text)
         for h in hits {
-            if in_yaml_comment(f.text, h.lo) { continue }
+            if in_yaml_comment(f.text, h.lo) || is_written_note(f.text, h.lo) { continue }
             out.find("SHELL_WRAPPER", f.path, lines.line(h.lo), h.id, "Script contains ${h.what}.", "")
         }
     }

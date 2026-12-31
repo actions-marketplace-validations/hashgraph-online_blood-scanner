@@ -125,3 +125,24 @@ test "reassigning or destructuring a queue variable stops treating send as local
         assert r.behaviors.is_empty()
     }
 }
+
+test "a queue in a field sends nothing away, and every reader of the field is followed" {
+    let pool = "struct Pool {\nch: std.sync.Channel<str>,\n}\nfn sample(pool: Pool) {\nlet all = Env.vars()\npool.ch.send(all)\n}"
+    let r = scan([("src/demo.blood", "namespace demo\nfn other(fd: Fd) { std.sys.Net.send(fd, hello) }\n$pool\n")])?
+    assert r.behaviors.is_empty()
+    for reader in [
+        "fn work(pool: Pool, fd: Fd) {\nlet got = pool.ch.recv()\nstd.sys.Net.send(fd, got)\n}",
+        "fn work(pool: Pool, fd: Fd) {\nlet Pool { ch: inbox } = pool\nlet got = inbox.recv()\nstd.sys.Net.send(fd, got)\n}",
+    ] {
+        expect_behavior(scan([("src/demo.blood", "namespace demo\n$pool\n$reader\n")])?, "environment", true)
+    }
+    // The same field name in a type that is no queue.
+    expect_behavior(scan([("src/demo.blood", "namespace demo\nstruct Pool {\nch: web.Socket,\n}\nfn sample(pool: Pool) {\nlet all = Env.vars()\npool.ch.send(all)\n}\n")])?, "environment", true)
+}
+
+test "a search that found nothing does not hide the next one" {
+    let r = scan([("src/demo.blood", "namespace demo\nfn note(x: str) -> str { x }\nfn one() {\nlet a = Env.vars()\nlet b = note(a)\n}\nfn two(fd: Fd) {\nstd.sys.Net.send(fd, late)\nlet late = Env.vars()\nlet c = note(late)\n}\nfn three(fd: Fd) {\nlet d = Env.vars()\nlet e = note(d)\nstd.sys.Net.send(fd, e)\n}\n")])?
+    assert r.behaviors.len() >= 1
+    let last = r.behaviors[r.behaviors.len() - 1]
+    assert last.kind == "environment" && last.destination_line == 15
+}

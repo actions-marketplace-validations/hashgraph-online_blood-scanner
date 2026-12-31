@@ -199,3 +199,26 @@ test "doctor names what is wrong" {
     }
     assert version_in("blood 0.0.28 (#609f4152)") == "0.0.28" && version_in("zsh") == ""
 }
+
+fn problem_list(from: u64, commit: str) -> str {
+    "{\"signatureAlgorithm\":\"rsa-pss-sha256\",\"signature\":\"\",\"payload\":{\"schema\":\"hol.blood-signed-index.v1\",\"keyId\":\"$LIST_KEY_ID\",\"issuedAt\":$from,\"expiresAt\":${from + 86400},\"index\":{\"schema\":\"blood-problems.v2\",\"reasons\":[[\"review\",\"ask\",\"Look.\"],[\"blocked\",\"stop\",\"Bad.\"]],\"problems\":{\"example/kit\":{\"\":[[\"$commit\",\"v2\",7,0],[\"$commit\",\"v3\",8,1]]}}}}}"
+}
+
+test "a locked package is found on the list by repository, folder, commit and tag" {
+    let l = read_list(problem_list(1000, NEW), 1000 + 6 * 86400)?
+    assert l.bytes.starts_with("{\"expiresAt\":87400,\"index\":{\"problems\":{\"example/kit\"")
+    let index = l.payload.get("index")?
+    let e = blood_scanner.read_lock(locked("https://github.com/Example/kit.git", NEW))?[0].clone()
+    assert known(index, e)? is Option.Some(Known { id: 7, stop: false, .. })
+    e.at = NEW
+    assert known(index, e)? is Option.Some(Known { id: 8, stop: true, .. })
+    e.at = "refs/tags/v4"
+    assert known(index, e)? is .None
+    e.at = "refs/tags/v2"
+    e.path = "cli"
+    assert known(index, e)? is .None
+    for (text, now) in [("{}", 1000u64), (problem_list(1000, NEW), 1000 + 8 * 86400), (problem_list(9000, NEW), 1000), (std.text.replace(problem_list(1000, NEW), "problems.v2", "problems.v3"), 1000)] {
+        let read = try { let _ = read_list(text, now)?; true } catch { Trouble { code, .. } => { assert code == NOT_CHECKED; false } }
+        assert !read
+    }
+}

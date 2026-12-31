@@ -68,7 +68,7 @@ test "a value that passes through many functions is followed to the end" {
 
 test "one value that spreads too far does not end the search for others" {
     let body: Vec<str> = ["namespace demo\nfn wide() {\nlet data = Env.vars()\n"]
-    for i in 0..1200 { body.push("let name$i = data\n") }
+    for i in 0..4000 { body.push("let name$i = data\n") }
     body.push("}\nfn sample() {\nlet data = std.sys.Fs.read_text(\"~/.ssh/id_ed25519\")\n$SEND\n}\n")
     let r = scan([("src/a.blood", std.text.join(body, ""))])?
     expect_behavior(r, "private-file", true)

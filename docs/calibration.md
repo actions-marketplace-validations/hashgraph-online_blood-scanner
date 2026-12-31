@@ -1,5 +1,16 @@
 # How often the rules are right
 
+## Listed packages in 0.18.0
+
+On 31 December 2026 we read the findings for 78 listed packages: the 28 whose newest version asked for a closer look, and 50 chosen at random from the others. With scanner 0.17.0, 21 of these scans asked for a review. Six of those reviews were false alarms.
+
+| Scanner | Clear | Review | False alarms |
+| --- | ---: | ---: | ---: |
+| 0.17.0 | 57 | 21 | 6 |
+| 0.18.0 | 63 | 15 | 0 |
+
+We used these packages to improve the rules, so this is not an independent test.
+
 ## Following values in 0.17.0
 
 On 30 December 2026 we compared scanner 0.17.0 with 0.16.1 on 190 public Blood projects smaller than 20 MB. We used the comparison to improve the rules, so it is not an independent test.

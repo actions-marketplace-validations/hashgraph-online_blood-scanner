@@ -86,6 +86,9 @@ priv fn names_type(rest: str, kinds: [str]) -> bool {
     false
 }
 
+/// Whether a type annotation names a queue inside the program.
+pub fn queue_type(rest: str) -> bool { names_type(rest, QUEUES) }
+
 /// How often the function around line `at` gives `on` one of these types, and how often another.
 priv fn declared(rows: [FlowRow], at: u64, on: str, kinds: [str], mut budget: u64) -> (u64, u64) {
     let same: u64 = 0

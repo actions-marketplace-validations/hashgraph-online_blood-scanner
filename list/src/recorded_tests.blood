@@ -43,3 +43,10 @@ test "recorded catalogs give the recorded results" {
         }
     }
 }
+
+test "a dependency folder stays inside its repository" {
+    assert inside("app", "../shared") == .Some("shared")
+    assert inside("a/b", "./../c//d/") == .Some("a/c/d")
+    assert inside("app", "..") == .Some("")
+    for path in ["", "/etc", "../../x", "a\\b", "../a b"] { assert inside("app", path) is .None }
+}

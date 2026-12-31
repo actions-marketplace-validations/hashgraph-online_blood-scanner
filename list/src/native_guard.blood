@@ -46,7 +46,7 @@ priv fn command_label(rule: str) -> str {
     }
 }
 
-priv fn guard_row(rule: str, file: str, line: u64, title: str) -> Json {
+pub fn guard_row(rule: str, file: str, line: u64, title: str) -> Json {
     Json.Object([("rule", text(rule)), ("file", text(file)), ("line", Json.Int(line)), ("title", text(title))])
 }
 
@@ -94,7 +94,7 @@ pub fn assess_folder(runtime: Runtime, root: str) -> Json needs { std.sys.Fs, st
     guard_result(runtime.version, reason.is_empty(), checked, commands.limited, rows, reason)
 }
 
-priv fn valid_detail(rule: str, file: str, title: str) -> bool {
+pub fn valid_detail(rule: str, file: str, title: str) -> bool {
     made_of(rule, 1, 128, "._-", false) && !file.is_empty() && file.len() <= 4096 && !title.is_empty() && title.len() <= 512
 }
 
@@ -104,6 +104,26 @@ priv fn guard_result(version: str, complete: bool, checked: u64, limited: bool, 
         ("version", text(version)), ("status", text(if complete { "complete" } else { "partly" })),
         ("checked", Json.Int(checked)), ("limited", Json.Bool(limited)), ("findings", Json.List(rows.clone())),
     ])
+}
+
+priv fn checked_rows(items: [std.json.Value]) -> Vec<Json> fails { Unread } {
+    let rows: Vec<Json> = []
+    for row in items {
+        let rule = text_at(row, "rule") ?? ""
+        let file = text_at(row, "file") ?? ""
+        let title = text_at(row, "title") ?? ""
+        let line = number_at(row, "line") ?? 4194306
+        if !valid_detail(rule, file, title) || line > 4194305 { fail Unread { why: "invalid finding" } }
+        rows.push(guard_row(rule, file, line, title))
+    }
+    rows
+}
+
+/// The findings behind a result, checked again before they are sent.
+pub fn checked_reasons(item: std.json.Value) -> Json fails { Unread } {
+    let .Some(items) = items_of(value_at(item, "findings")) else { fail Unread { why: "missing findings" } }
+    if items.len() > MAX_REASONS { fail Unread { why: "too many findings" } }
+    Json.List(checked_rows(items)?)
 }
 
 pub fn checked_guard(item: std.json.Value) -> Json fails { Unread } {
@@ -117,15 +137,7 @@ pub fn checked_guard(item: std.json.Value) -> Json fails { Unread } {
     if !made_of(version, 5, 48, ".-", false) || (status != "partly" && status != "complete") || count > 200 || items.len() > 100 {
         fail Unread { why: "invalid Guard result" }
     }
-    let rows: Vec<Json> = []
-    for row in items {
-        let rule = text_at(row, "rule") ?? ""
-        let file = text_at(row, "file") ?? ""
-        let title = text_at(row, "title") ?? ""
-        let line = number_at(row, "line") ?? 4194306
-        if !valid_detail(rule, file, title) || line > 4194305 { fail Unread { why: "invalid Guard detail" } }
-        rows.push(guard_row(rule, file, line, title))
-    }
+    let rows = checked_rows(items)?
     let reason = text_at(v, "reason") ?? ""
     if !reason.is_empty() && reason != "limit" && reason != "unreadable" && reason != "dynamic" && reason != "runtime" { fail Unread { why: "invalid coverage reason" } }
     guard_result(version, status == "complete" && !limited && reason.is_empty(), count, limited, rows, reason)

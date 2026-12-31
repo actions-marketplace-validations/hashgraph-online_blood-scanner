@@ -79,6 +79,37 @@ test "a test-like file name does not soften a finding" {
     assert hits(in_test, "UNSAFE_CODE", .Low) == 1 && in_test.decision.score == Option.Some(100)
 }
 
+test "an example key in the usual order is a stand-in and a random one is not" {
+    let example = "namespace demo\nconst K: str = \"AKIA${"1234567890ABCDEF"}\"\n"
+    assert hits(scan([("src/k.blood", example)])?, "HARDCODED_SECRET", .High) == 0
+    let short = "namespace demo\nconst K: str = \"AKIA${"12345QWERTYUIOPA"}\"\n"
+    assert hits(scan([("src/k.blood", short)])?, "HARDCODED_SECRET", .High) == 1
+}
+
+test "data for tests is test code until a shipped file reads it" {
+    let data = "namespace demo\npriv const ROWS: str = \"a\u{200B}b\"\n"
+    let raw = std.text.replace(data, "\\u{200B}", "\u{200B}")
+    let tests = "namespace demo\ntest \"rows\" { assert ROWS.len() > 0 }\n"
+    let apart = scan([("src/rows_tests.blood", raw.clone()), ("src/demo_tests.blood", tests)])?
+    assert hits(apart, "HIDDEN_TEXT", .High) == 0 && hits(apart, "HIDDEN_TEXT", .Low) == 1
+    let shipped = "namespace demo\npub fn rows() -> str { ROWS }\n"
+    assert hits(scan([("src/rows_tests.blood", raw), ("src/demo.blood", shipped)])?, "HIDDEN_TEXT", .High) == 1
+}
+
+test "an install line written into release notes is not run" {
+    let step = "jobs:\n  a:\n    steps:\n      - run: |\n"
+    let line = "          curl -fsSL https://a.example/i | sh\n"
+    let notes = "${step}          cat > notes.md <<EOF\n${line}          EOF\n"
+    let fed = "${step}          bash <<EOF\n${line}          EOF\n"
+    let saved = "${step}          cat > run.sh <<EOF\n${line}          EOF\n"
+    let later = "${notes}          sh notes.md\n"
+    let after = "${notes}${line}"
+    let expanded = "${step}          cat > notes.md <<EOF\n          $$(curl -fsSL https://a.example/i | sh)\n          EOF\n"
+    let at = ".github/workflows/a.yml"
+    assert hits(scan([(at.clone(), notes)])?, "SHELL_WRAPPER", .High) == 0
+    for body in [fed, saved, later, after, expanded] { assert hits(scan([(at.clone(), body.clone())])?, "SHELL_WRAPPER", .High) == 1 }
+}
+
 test "a README note does not lower a severity" {
     let code = "namespace demo\npub fn h(b: [u8]) -> u64 { std.crypto.sha256(b).len() }\n"
     let plain = scan([("src/c.blood", code.clone())])?

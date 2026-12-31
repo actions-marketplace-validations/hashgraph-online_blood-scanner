@@ -27,6 +27,14 @@ priv struct Taint {
     name: str,
 }
 
+/// The names one value reached. `seen` finds a name in `list` without walking it.
+priv struct Reached {
+    list: Vec<Taint> = [],
+    seen: std.SecureMap<str, u64>,
+    /// False once a line was left out that a search from elsewhere would have read.
+    whole: bool = true,
+}
+
 priv fn function_name(code: str) -> str {
     let declaration = code.split("fn ")[1].split("(")[0]
     let parts = declaration.split(".")
@@ -95,8 +103,8 @@ fn watched_name(text: str) -> bool {
 }
 
 /// How many names one value may reach, and how many lines are read to find them.
-priv const REACH: u64 = 1024
-priv const SHARE: u64 = 500000
+priv const REACH: u64 = 65536
+priv const SHARE: u64 = 8000000
 
 priv fn source_kind(code: str, text: str) -> str {
     if reads_environment(code) { return "environment" }
@@ -127,20 +135,41 @@ priv fn row_leaves(names: OwnNames, rows: [FlowRow], at: u64, kind: str, mut bud
             let on = receiver_before(code, dot)
             // `fn Type.send(` declares the method and sends nothing.
             let declares = code[..dot - on.len()].trim().ends_with("fn")
-            if !declares && !names.calls_own(rows, at, on, method, mut budget) && !(method == "send" && is_queue(rows, at, on, mut budget)) { return true }
+            if !declares && !names.calls_own(rows, at, on, method, mut budget) && !(method == "send" && (is_queue(rows, at, on, mut budget) || names.holds_queue(rows, at, on, mut budget))) { return true }
             from = dot + 1
         }
     }
     false
 }
 
-priv fn enqueue(mut work: Vec<Taint>, scope: str, name: str) {
-    if name.is_empty() || work.len() >= REACH { return }
-    for v in work { if v.scope == scope && v.name == name { return } }
-    work.push(Taint { scope: scope.clone(), name: name.clone() })
+priv fn enqueue(mut work: Reached, scope: str, name: str) {
+    if name.is_empty() || work.list.len() >= REACH { return }
+    let key = "$scope\n$name"
+    if work.seen.contains_str(key) { return }
+    work.seen.insert(key, work.list.len())
+    work.list.push(Taint { scope: scope.clone(), name: name.clone() })
 }
 
-priv fn follow_call(names: OwnNames, rows: [FlowRow], index: u64, name: str, mut work: Vec<Taint>, mut budget: u64) {
+/// A queue in a field is read wherever the package uses that field, also in other functions.
+priv fn follow_field(rows: [FlowRow], owner: u64, field: str, mut work: Reached, mut budget: u64) {
+    let before = work.list.len()
+    enqueue(mut work, "@queue", field)
+    if work.list.len() == before { return }
+    for row in rows {
+        let cost = 1 + row.code.len() / 256
+        if cost >= budget { budget = 0; return }
+        budget -= cost
+        if row.owner != owner || !row.code.contains(field) { continue }
+        if row.code.contains(".$field") { enqueue(mut work, row.scope, field) }
+        // `let Pool { field: other } = value` gives the queue another name.
+        if row.code.starts_with("let ") && row.code.contains("{") {
+            if (try row.code.find("$field: ")) is .Ok(at) { enqueue(mut work, row.scope, first_name(row.code[at + field.len() + 2..], 0)) }
+            else if identifies(row.code, field) { enqueue(mut work, row.scope, field) }
+        }
+    }
+}
+
+priv fn follow_call(names: OwnNames, rows: [FlowRow], index: u64, name: str, mut work: Reached, mut budget: u64) {
     let row = rows[index]
     let code = row.code.clone()
     let i: u64 = 0
@@ -208,15 +237,18 @@ priv fn learn_calls(code: str, row: u64, mut callers: std.SecureMap<str, u64>, m
 }
 
 /// Returns false if the value reached more names or lines than one value may.
-priv fn trace_one(heads: std.SecureMap<str, u64>, callers: std.SecureMap<str, u64>, sites: [CallSite], names: OwnNames, rows: [FlowRow], origin: u64, p: Project, mut facts: Vec<Behavior>, mut budget: u64) -> bool {
+priv fn trace_one(key: std.crypto.SipKey, heads: std.SecureMap<str, u64>, callers: std.SecureMap<str, u64>, sites: [CallSite], names: OwnNames, rows: [FlowRow], origin: u64, p: Project, mut facts: Vec<Behavior>, mut ended: std.SecureMap<str, u64>, mut budget: u64) -> bool {
     let source = rows[origin]
-    let work: Vec<Taint> = []
-    work.push(Taint { scope: source.scope.clone(), name: source.binding.clone() })
+    let group = "${source.owner}:${source.origin}"
+    let work = Reached { list: [Taint { scope: source.scope.clone(), name: source.binding.clone() }], seen: std.SecureMap.with_key(key) }
+    work.seen.insert("${source.scope}\n${source.binding}", 0)
     let at: u64 = 0
-    while at < work.len() {
-        if work.len() >= REACH { return false }
-        let current = work[at].clone()
+    while at < work.list.len() {
+        if work.list.len() >= REACH { return false }
+        let current = work.list[at].clone()
         at += 1
+        // An earlier search went through this name and everything after it, and found nothing.
+        if ended.contains_str("$group\n${current.scope}\n${current.name}") { continue }
         let result = current.name == "@return"
         let limit = if result { sites.len() } else { rows.len() }
         let index = (if result { callers.get_cloned_str(current.scope) } else { heads.get_cloned_str(current.scope) }) ?? limit
@@ -270,7 +302,10 @@ priv fn trace_one(heads: std.SecureMap<str, u64>, callers: std.SecureMap<str, u6
             if result {
                 if row.code.contains("fn ") && row.scope == current.scope { continue }
             } else {
-                if current.scope == source.scope && i < origin { continue }
+                if current.scope == source.scope && i < origin {
+                    if work.whole && (if current.name.starts_with("@file:") { current.name == "@file:${row.literal}" } else { identifies(row.code, current.name) }) { work.whole = false }
+                    continue
+                }
                 if i != origin || at > 1 {
                     if current.name.starts_with("@file:") {
                         if row.literal.is_empty() || current.name != "@file:${row.literal}" { continue }
@@ -292,13 +327,19 @@ priv fn trace_one(heads: std.SecureMap<str, u64>, callers: std.SecureMap<str, u6
             }
             enqueue(mut work, row.scope, row.binding)
             // What goes into a queue comes out of it again under the same name.
-            if (try row.code.find(".send(")) is .Ok(dot) { enqueue(mut work, row.scope, receiver_before(row.code, dot)) }
+            if (try row.code.find(".send(")) is .Ok(dot) {
+                let on = receiver_before(row.code, dot)
+                if on.contains(".") { follow_field(rows, row.owner, on.split(".")[on.split(".").len() - 1], mut work, mut budget) }
+                else { enqueue(mut work, row.scope, on) }
+            }
             if (row.tail && row.binding.is_empty() && !row.code.ends_with("{")) || row.code.starts_with("return ") || row.code.contains("{ return ") {
                 enqueue(mut work, row.scope, "@return")
             }
             if !result && !current.name.is_empty() { follow_call(names, rows, i, current.name, mut work, mut budget) }
         }
     }
+    if budget == 0 { return false }
+    if work.whole { for v in work.list { ended.insert("$group\n${v.scope}\n${v.name}", 1) } }
     true
 }
 
@@ -442,13 +483,14 @@ pub fn trace_values(key: std.crypto.SipKey, p: Project, mut facts: Vec<Behavior>
         heads.insert(name, n)
         learn_calls(rows[n].code, n, mut callers, mut sites)
     }
-    let budget: u64 = 2000000
+    let budget: u64 = 32000000
+    let ended: std.SecureMap<str, u64> = std.SecureMap.with_key(key)
     for index in origins {
         if facts.len() >= 256 || budget == 0 { return false }
         // One value that spreads widely must not use up the search for the others.
         let share = if budget < SHARE { budget } else { SHARE }
         let left = share
-        if !trace_one(heads, callers, sites, own, rows, index, p, mut facts, mut left) { complete = false }
+        if !trace_one(key, heads, callers, sites, own, rows, index, p, mut facts, mut ended, mut left) { complete = false }
         budget -= share - left
     }
     complete && budget > 0 && facts.len() < 256

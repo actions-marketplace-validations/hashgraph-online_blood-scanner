@@ -2,13 +2,16 @@
 namespace blood_scanner_online
 
 @derive(cli.Command)
-@cli.Command(name: "blood-scanner-online", about: "Checks for Blood projects that ask a Git host", version: "0.17.0")
+@cli.Command(name: "blood-scanner-online", about: "Checks for Blood projects that ask a Git host", version: "0.18.0")
 pub enum OnlineCmd {
     /// Check that every tag in package.lock still leads to the locked commit
     Verify {
         /// Project folder
         @cli.Command(positional: true)
         target: str,
+        /// Compare with HOL's list of known problems instead. Downloads the list, sends nothing about the project
+        @cli.Command(long: "known-problems")
+        known_problems: bool,
     },
     /// Check a release file against its repository, tag, commit and workflow
     VerifyRelease {
@@ -45,13 +48,13 @@ pub enum OnlineCmd {
     },
 }
 
-pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } {
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
     let cmd: OnlineCmd = try { cli.try_parse_env_as<OnlineCmd>("blood-scanner-online", blood_scanner.TOOL_VERSION)? } catch {
         u => return cli.report(u),
     }
     try {
         match cmd {
-            .Verify { target } => run_verify(target, "https")?,
+            .Verify { target, known_problems } => if known_problems { compare_with_list(read_locked(target)?, LIST_KEY)? } else { run_verify(target, "https")? },
             .VerifyRelease { file, repo, tag, workflow, commit } => run_verify_release(ReleaseRequest { file, repo, tag, workflow, commit })?,
             .Submit { target, open_pr } => run_submit(target, open_pr)?,
             .Doctor { target } => run_doctor(target)?,

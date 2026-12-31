@@ -1,0 +1,140 @@
+/// `verify --known-problems`: is a locked package on HOL's public list of known problems?
+///
+/// The list is downloaded whole, and the comparison happens here, so nothing about the project is
+/// sent. Its signature is checked with the key below. The key that a list names is only compared.
+namespace blood_scanner_online
+
+const LIST_URL: str = "https://hol.org/api/v1/blood/problems.json"
+const LIST_KEY_ID: str = "guard-bundle-key-prod-2026-06"
+const LIST_KEY: str = "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAre602aUcqrQTE/V0TKnO\nm4WW9dZ6cJUoUKPyBvrb90y8YKPmlzQJb4Ua8cZpUfNUstnpRNyLV/qaBxcHMcbM\n0xU7hwOi7nMjOgVDb9qKfFeZF/1HH21fzfnkLbDYynkoGPoiOL/toc7RGNeLGMLz\naP+X+CsTRG5kaFLAkNFzVCOGvui1JwsYl5gkdSJIuF1GANOKBh9J/2sEo4pw5JiV\n6OKSfXNE8uXsejMJZT2/WhiqCaf1NbBb4lKETcMD2ul6uobflTpLRafg7L8TMHRp\nTkJCkPeFpNeWG4FzDkGUU+chwgXmZxrB4hAWaSLkeevgJiPglTj0PyEyVkvMShcX\nXQIDAQAB\n-----END PUBLIC KEY-----"
+const LIST_BYTES: str = "33554432"
+const DAY: u64 = 86400
+
+/// The parts of the signed envelope that a check needs.
+pub struct SignedList { pub payload: std.json.Value, pub bytes: str, pub signature: str }
+
+pub struct Known { pub name: str, pub stop: bool, pub text: str, pub id: u64 }
+
+/// JSON without spaces and with sorted keys, which is the form that was signed.
+pub fn canonical(v: std.json.Value) -> str {
+    match v {
+        .List { items } => {
+            let parts: Vec<str> = []
+            for i in 0..items.len() { parts.push(canonical(items[i])) }
+            "[${std.text.join(parts, ",")}]"
+        },
+        .Object { keys, values } => {
+            let order: Vec<(str, u64)> = []
+            for i in 0..keys.len() { order.push((keys[i].clone(), i)) }
+            order.sort()
+            let parts: Vec<str> = []
+            for (key, i) in order { parts.push("${std.json.encode(key)}:${canonical(values[i])}") }
+            "{${std.text.join(parts, ",")}}"
+        },
+        _ => std.json.Value.encode(v),
+    }
+}
+
+priv fn refused(why: str) -> Trouble { Trouble { message: "HOL's list of known problems was not used: $why", code: NOT_CHECKED } }
+
+priv fn number_at(v: std.json.Value, key: str) -> u64 {
+    try { v.get(key)?.as_u64() ?? 0 } catch { _ => 0 }
+}
+
+/// Reads the envelope and checks its dates. A list ends after a day. An older one is still read for
+/// a week, because a problem that was known then is still worth a look.
+pub fn read_list(text: str, now: u64) -> SignedList fails { Trouble } {
+    let raw = try { std.json.Value.parse(text)? } catch { _ => fail refused("it is not JSON") }
+    let payload = try { raw.get("payload")? } catch { _ => fail refused("it has no payload") }
+    let index = try { payload.get("index")? } catch { _ => fail refused("it has no content") }
+    if text_at(raw, "signatureAlgorithm") != "rsa-pss-sha256" || text_at(payload, "schema") != "hol.blood-signed-index.v1" || text_at(payload, "keyId") != LIST_KEY_ID || text_at(index, "schema") != "blood-problems.v2" {
+        fail refused("its format is not known to this version")
+    }
+    let from = number_at(payload, "issuedAt")
+    if from > now + 300 { fail refused("its date is in the future") }
+    if now > from + 7 * DAY { fail refused("it is more than a week old") }
+    SignedList { bytes: canonical(payload), payload, signature: text_at(raw, "signature") }
+}
+
+priv fn row_of(row: std.json.Value) -> Option<(str, str, u64, Vec<u64>)> {
+    let std.json.Value.List { items } = row else { return .None }
+    if items.len() < 4 { return .None }
+    let reasons: Vec<u64> = []
+    for i in 3..items.len() { reasons.push(items[i].as_u64()?) }
+    .Some((items[0].as_str()?, items[1].as_str()?, items[2].as_u64()?, reasons))
+}
+
+/// The entry for a locked package, if the list has one. Fails when an entry cannot be read, since
+/// silence would look like "nothing known".
+pub fn known(index: std.json.Value, e: blood_scanner.LockEntry) -> Option<Known> fails { Trouble } {
+    let url = blood_scanner.plain_url(e.url)
+    if !url.starts_with("github.com/") { return .None }
+    let repository = url["github.com/".len()..].clone()
+    let rows = try { index.get("problems")? } catch { _ => fail refused("its entries cannot be read") }
+    let rows = try { rows.get(repository)?.get(e.path)? } catch { _ => return .None }
+    let std.json.Value.List { items } = rows else { fail refused("its entries cannot be read") }
+    let tag = if e.at.starts_with("refs/tags/") { e.at["refs/tags/".len()..].clone() } else { "" }
+    let found: Option<Known> = .None
+    for i in 0..items.len() {
+        let Option.Some((commit, at, id, reasons)) = row_of(items[i]) else { fail refused("its entries cannot be read") }
+        if commit != e.commit || (tag != "" && at != "" && at != tag) { continue }
+        let (stop, texts): (bool, Vec<str>) = (false, [])
+        for r in reasons {
+            let reason = try { index.get("reasons")?.at(r)? } catch { _ => fail refused("its reasons cannot be read") }
+            let std.json.Value.List { items } = reason else { fail refused("its reasons cannot be read") }
+            if items.len() != 3 { fail refused("its reasons cannot be read") }
+            if items[1].as_str() == Option.Some("stop") { stop = true }
+            texts.push(items[2].as_str() ?? "")
+        }
+        // The more serious of two entries for one commit.
+        if found is .None || stop { found = .Some(Known { name: e.name.clone(), stop, text: std.text.join(texts, " "), id }) }
+    }
+    found
+}
+
+/// Runs a program and gives whether it succeeded. What it prints is not repeated.
+priv fn works(program: str, args: [str]) -> bool needs { std.sys.Process, std.sys.Env } fails { Trouble } {
+    ask(program, args, .Some(["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}"]))? is .Some
+}
+
+priv fn signed(l: SignedList, key: str, work: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Trouble } {
+    try {
+        std.sys.write_text("$work/key", key)?
+        std.sys.write_text("$work/text", l.bytes)?
+        std.sys.write_text("$work/signature.txt", l.signature)?
+    } catch { _ => fail refused("a temporary file cannot be written") }
+    works("openssl", ["base64", "-d", "-A", "-in", "$work/signature.txt", "-out", "$work/signature"])?
+        && works("openssl", ["dgst", "-sha256", "-sigopt", "rsa_padding_mode:pss", "-sigopt", "rsa_pss_saltlen:-2", "-verify", "$work/key", "-signature", "$work/signature", "$work/text"])?
+}
+
+priv fn trusted_list(work: str, key: str, now: u64) -> SignedList needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Trouble } {
+    // Without the user's curl settings, and over https only.
+    if !works("curl", ["-q", "--proto", "=https", "-fsS", "--compressed", "--max-time", "50", "--max-filesize", LIST_BYTES, "-o", "$work/list", LIST_URL])? { fail refused("it could not be downloaded") }
+    let text = try { std.sys.Fs.read_text("$work/list")? } catch { _ => fail refused("it could not be read") }
+    let l = read_list(text, now)?
+    if !signed(l, key, work)? { fail refused("its signature is not valid") }
+    l
+}
+
+pub fn compare_with_list(entries: [blood_scanner.LockEntry], key: str) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Trouble } {
+    let at = std.sys.Clock.wall()
+    let now = (at.ns / 1000000000).to_u64()
+    let work = "${std.sys.temp_dir()}/blood-scanner-${std.sys.Process.pid()}-${at.ns}"
+    if std.sys.Fs.exists(work) ?? true { fail refused("a temporary folder cannot be made") }
+    try { std.sys.Fs.make_dir_all(work)? } catch { _ => fail refused("a temporary folder cannot be made") }
+    defer { try { std.sys.Fs.remove_tree(work)? } catch { _ => () } }
+    let l = trusted_list(work, key, now)?
+    let from = number_at(l.payload, "issuedAt")
+    let index = try { l.payload.get("index")? } catch { _ => fail refused("it has no content") }
+    let hits: u64 = 0
+    for e in entries {
+        if known(index, e)? is .Some(k) {
+            hits += 1
+            say("${blood_scanner.clean_path(k.name)}: ${if k.stop { "Stop" } else { "Look first" }}. ${blood_scanner.clean_path(k.text)} https://hol.org/blood-lang/check/${k.id}\n")?
+        }
+    }
+    let day = std.time.format_rfc3339(std.time.Timestamp { ns: from.to_i64() * 1000000000 })[..10]
+    if now > number_at(l.payload, "expiresAt") { say("The list is from $day. A newer one could not be had.\n")? }
+    say("$hits of ${entries.len()} locked packages are on HOL's list of known problems from $day. A package that is not on it can still be unchecked.\n")?
+    if hits > 0 { CHECK_FAILED } else { PASSED }
+}

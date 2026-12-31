@@ -101,6 +101,7 @@ Without a limit the step reports and passes, whatever it finds. It fails when th
 | `format`, `output` | `text` | Report in the log, and a file to write it to |
 | `upload_sarif`, `sarif_file` | `false`, `scan.sarif` | Send findings to GitHub code scanning. The job needs `security-events: write` |
 | `report_to_hol` | `false` | Send the result to hol.org, see below |
+| `known_problems` | `false` | Compare `package.lock` with HOL's list of known problems. Downloads the list from hol.org, sends nothing about the project |
 | `submit`, `submit_token` | `false` | [Submit the project](#submit-your-project) to Awesome Blood when you start the workflow by hand |
 
 ### Outputs
@@ -397,11 +398,12 @@ blood build blood_scanner_online.main --release -o ./blood-scanner-online
 | Command | What it does |
 | --- | --- |
 | `verify DIR` | Asks each Git host whether the tags in `package.lock` still lead to the locked commits |
+| `verify DIR --known-problems` | Downloads HOL's signed list of known problems, checks its signature and compares it with `package.lock`. Nothing about the project is sent |
 | `verify-release FILE --repo OWNER/NAME --tag TAG --workflow PATH` | Checks GitHub's attestation that this workflow built the file from the tagged commit, and that the release builds on the one before |
 | `submit DIR` | Prints the [Awesome Blood](https://github.com/hashgraph-online/awesome-blood) entry from `blood-resource.json`. Sends nothing. With `--open-pr` it forks the list and opens the pull request |
 | `doctor DIR` | Names what stops a project from being checked on your machine, with a fix for each |
 
-It starts `git`, `gh` and `blood` directly, without a shell. Tag checks use https only and none of your Git settings or sign-ins. `verify-release` and `submit --open-pr` use your `gh` sign-in. Exit code 1 means a check failed, 2 a wrong argument, and 3 that something could not be checked.
+It starts `git`, `gh`, `blood`, `curl` and `openssl` directly, without a shell. Tag checks use https only and none of your Git settings or sign-ins. `verify-release` and `submit --open-pr` use your `gh` sign-in. Exit code 1 means a check failed, 2 a wrong argument, and 3 that something could not be checked.
 
 ## Powers
 

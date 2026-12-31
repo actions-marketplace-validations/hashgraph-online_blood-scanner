@@ -51,7 +51,7 @@ pub fn OwnNames.learn(mut names: OwnNames, owner: u64, code: str) {
 }
 
 /// The declared type of every field, read in order because a field stands below its struct's name.
-/// A type with parameters, or two structs of one name that disagree, gives "".
+/// A queue inside the program is "@queue". Another type with parameters, or two structs of one name that disagree, gives "".
 pub fn OwnNames.learn_fields(mut names: OwnNames, rows: [FlowRow]) {
     let inside = ""
     let file: u64 = 0
@@ -72,7 +72,7 @@ pub fn OwnNames.learn_fields(mut names: OwnNames, rows: [FlowRow]) {
             let name = halves[0].trim().split(" ")[halves[0].trim().split(" ").len() - 1].clone()
             let declared = word_from(halves[1].trim(), 0)
             let after = halves[1].trim()[declared.len()..].trim()
-            let kind = if after.is_empty() || after.starts_with("= ") { declared } else { "" }
+            let kind = if queue_type(halves[1]) { "@queue" } else if after.is_empty() || after.starts_with("= ") { declared } else { "" }
             let key = "${row.owner}:$inside.$name"
             let earlier = names.fields.get_cloned_str(key) ?? kind
             names.fields.insert(key, if earlier == kind { kind } else { "" })
@@ -162,12 +162,9 @@ priv fn bound_type(names: OwnNames, row: FlowRow, name: str, cut: bool) -> Optio
     answer
 }
 
-/// Whether `name.method(...)` on line `at` calls a method this package wrote for its own type.
-pub fn OwnNames.calls_own(names: OwnNames, rows: [FlowRow], at: u64, name: str, method: str, mut budget: u64) -> bool {
-    if name.is_empty() || !names.has_method(rows[at].owner, method) { return false }
+/// The type of `name` on line `at`, or "" without proof. `clash` is set if a type parameter could be meant.
+priv fn OwnNames.kind_of(names: OwnNames, rows: [FlowRow], at: u64, name: str, by_type: bool, mut clash: bool, mut budget: u64) -> str {
     let steps = name.split(".")
-    let own = "${rows[at].owner}:$name"
-    let by_type = names.known.contains_str(own) && names.known.contains_str("$own.$method")
     let kind = ""
     let cut = false
     let i = at + 1
@@ -176,23 +173,41 @@ pub fn OwnNames.calls_own(names: OwnNames, rows: [FlowRow], at: u64, name: str, 
         let row = rows[i]
         if row.file != rows[at].file || row.scope != rows[at].scope { break }
         let cost = 1 + row.code.len() / 256
-        if cost >= budget { budget = 0; return false }
+        if cost >= budget { budget = 0; clash = true; return "" }
         budget -= cost
         // A type parameter or a value can carry the name of one of the package's types.
-        if by_type && row.code.contains("fn ") && row.code.split("fn ")[1].split("(")[0].contains("<") { return false }
+        if by_type && row.code.contains("fn ") && row.code.split("fn ")[1].split("(")[0].contains("<") { clash = true; return "" }
         if bound_type(names, row, steps[0], cut) is .Some(next) {
-            if next.is_empty() || (!kind.is_empty() && kind != next) { return false }
+            if next.is_empty() || (!kind.is_empty() && kind != next) { clash = true; return "" }
             kind = next.clone()
         }
         if row.code.starts_with(".") { cut = true }
         if row.code.contains("fn ") || row.code.starts_with("test ") { break }
     }
-    if kind.is_empty() { return by_type }
     // `value.field.method(...)`: the struct says what the field is.
-    for step in 1..steps.len() {
+    if !kind.is_empty() { for step in 1..steps.len() {
         kind = names.fields.get_cloned_str("${rows[at].owner}:$kind.${steps[step]}") ?? ""
-        if kind.is_empty() { return false }
-    }
+        if kind.is_empty() { clash = true; return "" }
+    } }
+    kind
+}
+
+/// Whether `name.method(...)` on line `at` calls a method this package wrote for its own type.
+pub fn OwnNames.calls_own(names: OwnNames, rows: [FlowRow], at: u64, name: str, method: str, mut budget: u64) -> bool {
+    if name.is_empty() || !names.has_method(rows[at].owner, method) { return false }
+    let own = "${rows[at].owner}:$name"
+    let by_type = names.known.contains_str(own) && names.known.contains_str("$own.$method")
+    let clash = false
+    let kind = names.kind_of(rows, at, name, by_type, mut clash, mut budget)
+    if clash { return false }
+    if kind.is_empty() { return by_type }
     names.known.contains_str("${rows[at].owner}:$kind") &&
         names.known.contains_str("${rows[at].owner}:$kind.$method")
+}
+
+/// Whether `value.field` on line `at` is a queue inside this program.
+pub fn OwnNames.holds_queue(names: OwnNames, rows: [FlowRow], at: u64, name: str, mut budget: u64) -> bool {
+    if !name.contains(".") { return false }
+    let clash = false
+    names.kind_of(rows, at, name, false, mut clash, mut budget) == "@queue" && !clash
 }
