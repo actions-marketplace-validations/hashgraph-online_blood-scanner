@@ -97,6 +97,37 @@ pub fn folder_scans_report(at: str, scans: Vec<FolderScan>, left_out: u64) -> st
     render(Json.Object([("schema_version", text(CATALOG_SCANS_SCHEMA)), ("generated_at", text(at)), ("left_out", Json.Int(left_out)), ("scans", Json.List(rows))]))
 }
 
+/// A contiguous window advances by its size each UTC day, wrapping through the list.
+pub fn catalog_window(total: u64, limit: u64, day: u64) -> Vec<u64> {
+    let count = std.num.min(total, limit)
+    if count == 0 { return [] }
+    let start = if count == total { 0 } else { ((day % total) * count) % total }
+    let out: Vec<u64> = []
+    for i in 0..count { out.push((start + i) % total) }
+    out
+}
+
+/// Prefer every repository root. If roots alone fill a run, reserve up to a quarter
+/// for packages so those can still make progress while roots rotate over days.
+pub fn catalog_root_slots(roots: u64, packages: u64) -> u64 {
+    if roots < MAX_FOLDERS || packages == 0 { return std.num.min(roots, MAX_FOLDERS) }
+    MAX_FOLDERS - std.num.min(packages, MAX_FOLDERS / 4)
+}
+
+/// Interleave package folders from different repositories before selecting a daily window.
+/// A large workspace cannot use the entire package budget before another repo gets a turn.
+pub fn catalog_packages(folders: Vec<Vec<str>>) -> Vec<(u64, str)> {
+    let depth: u64 = 0
+    for paths in folders { depth = std.num.max(depth, paths.len()) }
+    let out: Vec<(u64, str)> = []
+    for level in 0..depth {
+        for i in 0..folders.len() {
+            if level < folders[i].len() { out.push((i, folders[i][level].clone())) }
+        }
+    }
+    out
+}
+
 /// Report files are named by their place in the list, so no name comes from a project.
 pub fn catalog_scan(words: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock } fails { Usage, Unread } {
     let options = Options.parse(words, ["--index", "--scanner", "--work-dir", "--output-dir", "--tool-commit"], [])?
@@ -108,29 +139,43 @@ pub fn catalog_scan(words: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.s
     if !scanner.starts_with("/") || !work.starts_with("/") || !output.starts_with("/") { fail Usage { why: "--scanner, --work-dir and --output-dir must be full paths" } }
     if !is_commit(tool_commit) { fail Usage { why: "--tool-commit must be the commit of the scanner" } }
     if !github_token().is_empty() || !env_text("ACTIONS_ID_TOKEN_REQUEST_TOKEN").is_empty() { fail Unread { why: "projects are scanned only where no GitHub token is set" } }
-    let scans: Vec<FolderScan> = []
-    let (done, left_out, clones): (u64, u64, u64) = (0, 0, 0)
+    // Discover the roots and package folders first; clones remain isolated in the
+    // unprivileged scan job. A failed clone is a root, not an extra unbounded row.
+    let roots: Vec<FolderScan> = []
+    let folders: Vec<Vec<str>> = []
     for target in index_targets(read_file(options.value("--index") ?? "blood.json")?)? {
-        clones += 1
-        let clone = "$work/project-$clones"
+        let clone = "$work/project-${roots.len() + 1}"
         let .Some(commit) = clone_project(target, clone) else {
-            scans.push(FolderScan { target: target.clone(), path: "", commit: "", state: "not-cloned" })
-            say("${target.owner}/${target.repo}: not-cloned")
+            roots.push(FolderScan { target: target.clone(), path: "", commit: "", state: "not-cloned" })
+            folders.push([])
             continue
         }
-        let folders: Vec<str> = [""]
         let listing = alone("git", ["-C", clone.clone(), "ls-files", "--", ":(glob)**/package.blood"], CLONE_LIMIT_NS, [0]) ?? ""
-        for f in package_folders(listing) { folders.push(f.clone()) }
-        for path in folders {
-            if scans.len() >= MAX_FOLDERS {
-                left_out += 1
-                continue
-            }
-            let row = FolderScan { target: target.clone(), path: path.clone(), commit: commit.clone(), state: "" }
+        roots.push(FolderScan { target: target.clone(), path: "", commit: commit.clone(), state: "" })
+        folders.push(package_folders(listing))
+    }
+    let packages = catalog_packages(folders)
+    let ns = std.time.wall_ns()
+    let day = if ns < 0 { 0u64 } else { (ns / 86_400_000_000_000).to_u64() }
+    let root_slots = catalog_root_slots(roots.len(), packages.len())
+    let plan: Vec<(u64, str)> = []
+    for i in catalog_window(roots.len(), root_slots, day) { plan.push((i, "")) }
+    for i in catalog_window(packages.len(), MAX_FOLDERS - root_slots, day) {
+        plan.push((packages[i].0, packages[i].1.clone()))
+    }
+    let left_out = roots.len() + packages.len() - plan.len()
+    let scans: Vec<FolderScan> = []
+    let done: u64 = 0
+    for entry in plan {
+        let root = roots[entry.0]
+        let row = FolderScan { target: root.target.clone(), path: entry.1.clone(), commit: root.commit.clone(), state: root.state.clone() }
+        if row.state != "not-cloned" {
+            let clone = "$work/project-${entry.0 + 1}"
             row.state = scan_folder(row, scanner, clone, tool_commit, report_file(output, scans.len() + 1))?
-            if row.state == "scanned" { done += 1 } else { say("${name_of(row)}: ${row.state}") }
-            scans.push(row)
+            if row.state == "scanned" { done += 1 }
         }
+        if row.state != "scanned" { say("${name_of(row)}: ${row.state}") }
+        scans.push(row)
     }
     write_report("$output/scans.json", folder_scans_report(now_text(), scans, left_out))?
     say("$done of ${scans.len() + left_out} folder(s) scanned.")

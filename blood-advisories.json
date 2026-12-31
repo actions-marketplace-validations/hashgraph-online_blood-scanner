@@ -6,16 +6,40 @@
     "shape": "`blood build` accepts trait impls that `blood check` refuses, so a package can zero values that must never be zero"
   },
   {
+    "id": "GHSA-2ffq-69vr-p8v3",
+    "affected": "<= 0.0.23",
+    "fixed": "0.0.24",
+    "shape": "pkg/quic allows certificate hostname matching against the Subject Common Name on OpenSSL 3.x"
+  },
+  {
+    "id": "GHSA-2vp4-jg9f-vfq2",
+    "affected": "<= 0.0.23",
+    "fixed": "0.0.24",
+    "shape": "External package with caps: [] can obtain host capabilities through its @deriver"
+  },
+  {
     "id": "GHSA-3fm7-8g2x-5g6g",
     "affected": "<= 0.0.23",
     "fixed": "0.0.24",
     "shape": "A read-only slice becomes writable when a function hands it back (use after free in safe code)"
   },
   {
+    "id": "GHSA-3ggx-cj5h-9c35",
+    "affected": "<= 0.0.23",
+    "fixed": "0.0.24",
+    "shape": "bsqlite creates -wal and -shm sidecar files with overly broad permissions"
+  },
+  {
     "id": "GHSA-43mg-34j6-59rp",
     "affected": "<= 0.0.23",
     "fixed": "0.0.24",
     "shape": "Other packages can create private and linear enum variants whose names are lowercase"
+  },
+  {
+    "id": "GHSA-5c84-6vj8-qpg2",
+    "affected": "<= 0.0.23",
+    "fixed": "0.0.24",
+    "shape": "wasm32 @export functions trust upper bits of incoming u8 and u16 parameters"
   },
   {
     "id": "GHSA-6hgx-547f-566m",
@@ -48,6 +72,12 @@
     "shape": "A Blood library that runs out of its step budget inside a task never recovers"
   },
   {
+    "id": "GHSA-cjp6-mwgm-9966",
+    "affected": "<= 0.0.26",
+    "fixed": "0.0.27",
+    "shape": "Fetched package with caps: [] can use consumer capabilities through a transitive derive helper"
+  },
+  {
     "id": "GHSA-fpr7-g92f-9774",
     "affected": "<= 0.0.22",
     "fixed": "0.0.23",
@@ -60,10 +90,22 @@
     "shape": "A view that a function hands out of a moved slice isn't tied to that slice (use after free in safe code)"
   },
   {
+    "id": "GHSA-g723-4jff-ghcv",
+    "affected": "<= 0.0.23",
+    "fixed": "0.0.24",
+    "shape": "pkg/tls certificate deny-set can be bypassed via ECDSA signature malleability"
+  },
+  {
     "id": "GHSA-grfh-x6xf-757m",
     "affected": "<= 0.0.23",
     "fixed": "0.0.24",
     "shape": "The same writable slice in two fields of a value counts as two lists (use after free in safe code)"
+  },
+  {
+    "id": "GHSA-hfm9-25p7-gm9h",
+    "affected": "<= 0.0.19",
+    "fixed": "0.0.20",
+    "shape": "Passing an owned value to a view (view T) parameter miscompiles into an invalid dereference"
   },
   {
     "id": "GHSA-hx98-jqvw-jc2w",
@@ -78,10 +120,28 @@
     "shape": "Building a cloned repo can run its author's code through an `@rpath` linker file"
   },
   {
+    "id": "GHSA-p33w-9c3h-p5cv",
+    "affected": "<= 0.0.20",
+    "fixed": "0.0.21",
+    "shape": "A slice of a compiler-inserted temporary copy can outlive the copy in safe code"
+  },
+  {
+    "id": "GHSA-qr67-7929-7m6v",
+    "affected": "<= 0.0.23",
+    "fixed": "0.0.24",
+    "shape": "Equality comparison on a generic view K reads 24 bytes from a 16-byte slot when K is str"
+  },
+  {
     "id": "GHSA-rwhq-j9vj-42q8",
     "affected": "<= 0.0.22",
     "fixed": "0.0.23",
     "shape": "A package named `objc` can share unsynchronized memory between threads"
+  },
+  {
+    "id": "GHSA-vxf9-xjvc-7xfx",
+    "affected": "<= 0.0.26",
+    "fixed": "0.0.27",
+    "shape": "bsqlite random() and randomblob() use a predictable non-cryptographic PRNG"
   },
   {
     "id": "GHSA-wgh9-v49f-7gq7",
@@ -90,9 +150,21 @@
     "shape": "A default value from a dependency runs with the caller's permissions"
   },
   {
+    "id": "GHSA-xh9g-vrx9-f333",
+    "affected": "<= 0.0.26",
+    "fixed": "0.0.27",
+    "shape": "Generated protobuf decoders take quadratic time on messages with many map entries"
+  },
+  {
     "id": "GHSA-xmp2-4vp4-q4ch",
     "affected": ">= 0.0.16, <= 0.0.22",
     "fixed": "0.0.23",
     "shape": "A Git dependency pinned to a commit can get another commit's files"
+  },
+  {
+    "id": "GHSA-xwp3-m7f9-496g",
+    "affected": "<= 0.0.23",
+    "fixed": "0.0.24",
+    "shape": "Manifest libs entry can pass -lto_library to the macOS linker during build"
   }
 ]

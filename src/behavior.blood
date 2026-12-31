@@ -81,11 +81,41 @@ priv fn observed(mut facts: Vec<Behavior>, kind: str, path: str, line: u64, revi
     facts.push(Behavior { kind: kind.clone(), file: path.clone(), line, review })
 }
 
+priv fn has_bare_origin(text: str, code: str) -> bool {
+    if text.len() != code.len() || text.len() < 8 { return false }
+    let i: u64 = 0
+    while i + 8 <= text.len() {
+        if text.byte(i) == '$' && text.byte(i + 7) == '/' && code[i + 1..i + 7] == "ORIGIN" {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
 priv fn linker_setting(mut facts: Vec<Behavior>, path: str, line: u64, value: str) {
     if facts.len() >= 256 { return }
     let digest = std.crypto.Sha256.new()
     digest.update(value)
     facts.push(Behavior { kind: "project-linker", file: path.clone(), line, review: true, setting: hex_of(digest.finish()) })
+}
+
+/// A direct connect call, not a member call or part of a longer identifier.
+priv fn native_connect_call(code: str) -> bool {
+    let name = "connect"
+    let from: u64 = 0
+    while (try code.find_from(name, from)) is .Ok(at) {
+        from = at + name.len()
+        if at > 0 && is_word_byte(code.byte(at - 1)) { continue }
+        let open = skip_blank(code, from)
+        if open >= code.len() || code.byte(open) != '(' { continue }
+        let before = at
+        while before > 0 && (code.byte(before - 1) == ' ' || code.byte(before - 1) == 9) { before -= 1 }
+        if before > 0 && code.byte(before - 1) == '.' { continue }
+        if before >= 2 && code.byte(before - 2) == '-' && code.byte(before - 1) == '>' { continue }
+        return true
+    }
+    false
 }
 
 priv fn check_native_behavior(f: ProjectFile, mut facts: Vec<Behavior>) {
@@ -104,7 +134,7 @@ priv fn check_native_behavior(f: ProjectFile, mut facts: Vec<Behavior>) {
         if mentions(s, ["system(", "popen(", "execve(", "execl(", "posix_spawn(", "CreateProcess"]) {
             observed(mut facts, if startup { "native-startup" } else { "native-process" }, f.path, line, startup)
         }
-        if mentions(s, ["connect(", "socket(", "getaddrinfo(", "curl_easy_perform("]) {
+        if native_connect_call(row) || mentions(s, ["socket(", "getaddrinfo(", "curl_easy_perform("]) {
             observed(mut facts, "native-network", f.path, line, false)
         }
         if startup {
@@ -193,7 +223,7 @@ pub fn inspect_behavior(mut snap: Snapshot, p: Project) -> Vec<Behavior> {
                 let text = layers.text[offset..offset + raw.len()]
                 offset += raw.len() + 1
                 if mentions(code, ["linker:", "ld_flags:", "link_args:", "link_flags:", "@link(", ".linker(", ".link_args(", ".link_flags("]) { setting = true }
-                if setting && mentions(text, ["@loader_path/", "@rpath/", "@executable_path/", "$$ORIGIN/"]) {
+                if setting && (mentions(text, ["@loader_path/", "@rpath/", "@executable_path/", "$$ORIGIN/"]) || has_bare_origin(text, raw)) {
                     linker_setting(mut facts, path, line, text)
                 }
                 if code.contains("]") || code.contains(")") || code.contains("}") { setting = false }

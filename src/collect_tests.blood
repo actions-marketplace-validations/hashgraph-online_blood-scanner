@@ -103,7 +103,7 @@ test "the package store is skipped and Blood files in build folders are not" {
     }
 }
 
-test "folders, files and devices that cannot be read" {
+test "folders and files that cannot be read" {
     if std.os.target() is .Windows { return }
     provide { std.sys.SystemFs } {
         let dir = std.r#test.TempDir.new_in("/tmp", "scanner_gaps")?
@@ -122,8 +122,38 @@ test "folders, files and devices that cannot be read" {
             let s = collect_snapshot(root)?
             assert gap_count(s, .UnreadableFile) == 1 && !s.complete()
         }
-        let devices = collect_within("/dev", Limits { depth: 0 })?
-        assert gap_count(devices, .SpecialFile) > 0
+    }
+}
+
+/// The test's device entry is independent of the host filesystem.
+layer SpecialEntryFs: std.sys.Fs needs { std.sys.Fs } {
+    fn list(dir: str) -> Vec<std.sys.DirEntry> fails { std.sys.IoError } {
+        let entries = std.sys.Fs.list(dir)?
+        for e in mut entries { if dir == "/p" && e.name == "pipe" { e.kind = .Other } }
+        entries
+    }
+    fn list_lossless(dir: str) -> std.os.DirListing fails { std.sys.IoError } {
+        let listing = std.sys.Fs.list_lossless(dir)?
+        for e in mut listing.entries { if dir == "/p" && e.name == "pipe" { e.kind = .Other } }
+        listing
+    }
+    fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } {
+        let info = std.sys.Fs.stat(path)?
+        if path == "/p/pipe" { info.kind = .Other }
+        info
+    }
+    ..
+}
+
+test "special files are skipped and ordinary files are read" {
+    provide { std.sys.MemFs, SpecialEntryFs } {
+        std.sys.Fs.make_dir_all("/p")?
+        std.sys.write_text("/p/pipe", "fixture")?
+        std.sys.write_text("/p/notes.txt", "ordinary text")?
+        let s = collect_snapshot("/p")?
+        assert gap_count(s, .SpecialFile) == 1 && s.complete()
+        assert s.files.len() == 1 && s.files[0].path == "notes.txt"
+        assert s.files[0].text == "ordinary text"
     }
 }
 

@@ -2,6 +2,7 @@
 namespace blood_scanner_list
 
 const INDEX: str = "{\"resources\":[{\"url\":\"https://github.com/example/one\"},{\"url\":\"https://github.com/example/one/tree/main/pkg\"},{\"url\":\"https://example.org/x\"}]}"
+const CROWDED: str = "{\"resources\":[{\"url\":\"https://github.com/example/one\"},{\"url\":\"https://github.com/example/two\"},{\"url\":\"https://github.com/example/gone\"}]}"
 const OFFICIAL: str = "{\"resources\":[{\"url\":\"https://github.com/anomalyco/blood\"}]}"
 const RUN_TOKEN: str = "run-token"
 const LISTING: str = "package.blood\npkg/a/package.blood\n\"pkg/\\303\\251/package.blood\"\npkg/a b/package.blood\n../up/package.blood\nlib/notpackage.blood\n"
@@ -15,9 +16,21 @@ layer FakeCatalog(how: str): std.sys.Process {
         if cmd.cwd != "/" || line.contains(RUN_TOKEN) || line.contains("one-use") { return no }
         let body = if cmd.program == "git" {
             if vars.contains(RUN_TOKEN) || how == "gone" { return no }
+            if how == "crowded" && line.contains("https://github.com/example/gone.git") { return no }
+            if how == "crowded" && line.contains("ls-files") && line.contains("/work/project-1") {
+                let listing = ""
+                for i in 0..401 { listing.push("pkg-$i/package.blood\n") }
+                return std.sys.Output { status: std.sys.Exit.Code { code: 0 }, stdout: listing, stderr: "" }
+            }
             if line.contains(" clone ") { "" } else if line.contains("ls-files") { LISTING.clone() } else { "$COMMIT\n" }
         } else if cmd.program == "/scanner" {
             if vars.contains(RUN_TOKEN) { return no }
+            if how == "crowded" {
+                let report = if line.starts_with("scan /work/project-2 ") || line.starts_with("scan /work/project-2/") {
+                    scanner_report().replace("[x](https://evil.test)", "https://github.com/example/two")
+                } else { scanner_report() }
+                return std.sys.Output { status: std.sys.Exit.Code { code: 0 }, stdout: report, stderr: "" }
+            }
             if how == "official" && line.ends_with("--package-path pkg/a --profile first-party") { return std.sys.Output { status: std.sys.Exit.Code { code: 0 }, stdout: scanner_report().replace("\"profile\":\"default\"", "\"profile\":\"first-party\""), stderr: "" } }
             if how == "large" && line.contains("--package-path pkg/a") { std.text.repeat("x", 2_000_000) }
             else if line.starts_with("scan /work/project-1/pkg/a --format json") && line.ends_with("--package-path pkg/a") { scanner_report() }
@@ -142,4 +155,53 @@ test "only listed projects are taken from the requests" {
     assert queue("") == (0, "no file")
     assert queue("refused") == (1, "no file")
     assert queue("tokenless") == (1, "no file")
+}
+
+test "catalog reaches later roots and failed clone cannot overflow the report" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Fixed, std.sys.Env.Test, FakeCatalog("crowded") } {
+        std.sys.write_text("blood.json", CROWDED)?
+        assert answer(["catalog", "scan", "--scanner", "/scanner", "--work-dir", "/work", "--output-dir", "/out", "--tool-commit", COMMIT.clone()]) == 0
+        let list = std.sys.Fs.read_text("/out/scans.json")?
+        let rows = read_folder_scans(list)?
+        assert rows.len() == 400
+        assert rows[0].target.repo == "one" && rows[0].path.is_empty()
+        assert rows[1].target.repo == "two" && rows[1].path.is_empty()
+        assert rows[2].target.repo == "gone" && rows[2].state == "not-cloned"
+        assert std.sys.Fs.read_text("/out/report-2.json")?.contains("https://github.com/example/two")
+        assert !std.sys.Fs.exists("/out/report-3.json")?
+        assert std.sys.Fs.exists("/out/report-4.json")?
+        assert list.contains("\"left_out\": 5")
+        assert answer(["catalog", "report", "--reports", "/out", "--work-dir", "/work", "--dry-run"]) == 0
+        assert printed().contains("399 report(s) ready, 0 failed.")
+    }
+}
+
+test "catalog windows preserve full order and cover rotating partial windows" {
+    assert catalog_window(0, 400, 0).is_empty()
+    assert catalog_window(399, 400, 11).len() == 399
+    assert catalog_window(400, 400, 11).len() == 400
+    assert catalog_window(401, 400, 0).len() == 400
+    assert catalog_window(7, 3, 0) == [0, 1, 2]
+    assert catalog_window(7, 3, 1) == [3, 4, 5]
+    assert catalog_window(7, 3, 2) == [6, 0, 1]
+    assert catalog_window(3, 400, 99) == [0, 1, 2]
+    assert catalog_window(1, 0, 0).is_empty()
+    assert catalog_root_slots(266, 1787) == 266
+    assert catalog_root_slots(400, 1787) == 300
+    assert catalog_root_slots(401, 2) == 398
+    assert catalog_root_slots(401, 0) == 400
+}
+
+test "catalog interleaves folders from different repositories" {
+    let ordered = catalog_packages([["a", "b", "c"], [], ["d", "e"], ["f"]])
+    assert ordered == [(0, "a"), (2, "d"), (3, "f"), (0, "b"), (2, "e"), (0, "c")]
+}
+
+
+test "catalog receiver still rejects oversized scan lists" {
+    let rows: Vec<FolderScan> = []
+    for _ in 0..401 {
+        rows.push(FolderScan { target: Target { owner: "example", repo: "gone" }, path: "", commit: "", state: "not-cloned" })
+    }
+    assert (try read_folder_scans(folder_scans_report("2026-12-31T00:00:00Z", rows, 0))).is_err()
 }

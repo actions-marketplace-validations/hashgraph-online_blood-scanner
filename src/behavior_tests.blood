@@ -95,6 +95,19 @@ void later(void) {
     assert saw_later
 }
 
+test "sh-c string concatenation and interpolation mark command sites dynamic" {
+    let cases: Vec<(str, str)> = [
+        ("src/concat.blood", "fn sample(cmd: str) { let s = \"sh -c \" + cmd }"),
+        ("src/interp.blood", "fn sample(cmd: str) { let s = \"sh -c echo $${cmd}\" }"),
+    ]
+    for c in cases {
+        let sites = command_sites(demo([(c.0.clone(), c.1.clone())]))
+        assert sites.dynamic && sites.sites.is_empty()
+    }
+    let static_ok = command_sites(demo([("src/static.blood", "fn sample() { let s = \"sh -c echo ok\" }")]))
+    assert !static_ok.dynamic && static_ok.sites.len() == 1 && static_ok.sites[0].body == "echo ok"
+}
+
 test "blood source linker settings catch executable_path and ORIGIN" {
     let cases: Vec<(str, str)> = [
         ("src/link_exec.blood", "@link(ld_flags: [\"-Wl,-rpath,@executable_path/sample\"])"),
@@ -103,4 +116,41 @@ test "blood source linker settings catch executable_path and ORIGIN" {
     for c in cases {
         expect_behavior(scan([(c.0.clone(), c.1.clone())])?, "project-linker", true)
     }
+}
+
+test "native network observation distinguishes member calls and identifier suffixes" {
+    let c_src = """
+typedef struct Part Part;
+typedef struct { int (*connect)(Part *self, Part *other); } PartCalls;
+struct Part { const PartCalls *calls; };
+int join(Part *a, Part *b) {
+    return a->calls->connect(a, b);
+}
+"""
+    let cases: Vec<str> = [
+        c_src.clone(),
+        "void leave(void) { link->disconnect(a); }",
+        "void link(void) { part.connect(a, b); }",
+        "void link(void) { part -> connect (a, b); }",
+        "void link(void) { part . connect (a, b); }",
+        "void link(void) { reconnect(a, b); }",
+        "void link(void) { my_connect(a, b); }",
+    ]
+    for code in cases {
+        let r = scan([("native.c", code.clone())])?
+        for b in r.behaviors { assert b.kind != "native-network" }
+    }
+}
+
+test "native network observation retains direct calls and whitespace variants" {
+    let cases: Vec<str> = [
+        "int dial(void) { return connect(fd, addr, len); }",
+        "int dial(void) { return connect (fd, addr, len); }",
+        "int dial(void) { return connect\t(fd, addr, len); }",
+        "int dial(void) { return socket(domain, ty, proto); }",
+        "int dial(void) { return getaddrinfo(host, service, hints, result); }",
+        "int dial(void) { return curl_easy_perform(handle); }",
+        "int dial(void) { part.connect(a, b); return connect(fd, addr, len); }",
+    ]
+    for code in cases { expect_behavior(scan([("native.c", code.clone())])?, "native-network", false) }
 }
