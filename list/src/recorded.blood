@@ -5,6 +5,8 @@ const RUN_PLAN: str = "blood-recorded-plan.v1"
 const RUN_RESULTS: str = "blood-recorded-results.v1"
 /// Findings sent with one result.
 pub const MAX_REASONS: u64 = 20
+/// A single result above this size is called too large.
+const MAX_ENTRY_BYTES: u64 = 100_000
 
 priv struct RecordedEntry {
     id: str,
@@ -124,16 +126,17 @@ pub fn recorded_scan(words: [str]) -> u8 needs { std.sys.Fs, std.sys.Process, st
             previous = key
         }
         let result = if ready { recorded_result(entry, dir, mut tree, scanner, tool, "$work/report.json", runtime)? } else { missed_entry(entry.id, "not-cloned") }
-        let size = render(result).len() + 1
+        let size = packed(result).len() + 1
         if size > remaining + 128 {
-            result = missed_entry(entry.id, "too-large")
+            // The run is full. Only an entry that is large by itself is called too large.
+            result = missed_entry(entry.id, if size > MAX_ENTRY_BYTES { "too-large" } else { "not-scanned" })
         } else {
             remaining = remaining + 128 - size
         }
         if result is .Object(fields) && fields.len() == 2 { missed += 1 }
         rows.push(result)
     }
-    write_report(output, render(Json.Object([("schema", text(RUN_RESULTS)), ("run", text(plan.run)), ("results", Json.List(rows))])))?
+    write_report(output, packed(Json.Object([("schema", text(RUN_RESULTS)), ("run", text(plan.run)), ("results", Json.List(rows))])))?
     say("${plan.entries.len()} entries, $missed without reports")
     0
 }

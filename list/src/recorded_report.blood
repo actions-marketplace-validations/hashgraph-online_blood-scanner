@@ -69,7 +69,7 @@ pub fn recorded_report(words: [str]) -> u8 needs { std.sys.Fs, std.sys.Process, 
     }
     let rows: Vec<Json> = []
     for i in 0..items.len() { rows.push(checked_entry(items[i], plan.entries[i].id)?) }
-    let body = render(Json.Object([("schema", text(RUN_RESULTS)), ("run", text(plan.run)), ("results", Json.List(rows))]))
+    let body = packed(Json.Object([("schema", text(RUN_RESULTS)), ("run", text(plan.run)), ("results", Json.List(rows))]))
     if body.len() > MAX_BODY_BYTES { fail Unread { why: "results too large" } }
     if !dry {
         let status = send_to(RECORDED_URL, body, "$work/body.json")?

@@ -50,3 +50,13 @@ test "a dependency folder stays inside its repository" {
     assert inside("app", "..") == .Some("")
     for path in ["", "/etc", "../../x", "a\\b", "../a b"] { assert inside("app", path) is .None }
 }
+
+fn sample_row() -> Json {
+    Json.Object([("name", text("a\"b")), ("rows", Json.List([Json.Int(1), Json.Null])), ("none", Json.List([]))])
+}
+
+test "a packed result has the same size alone and inside a list" {
+    let alone = packed(sample_row())
+    assert alone == "{\"name\":\"a\\\"b\",\"rows\":[1,null],\"none\":[]}"
+    assert packed(Json.List([sample_row(), sample_row()])).len() == 2 * alone.len() + 3
+}

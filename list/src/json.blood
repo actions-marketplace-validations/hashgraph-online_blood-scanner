@@ -66,6 +66,41 @@ priv fn put(mut out: str, value: Json, pad: str) {
     }
 }
 
+priv fn put_packed(mut out: str, value: Json) {
+    match value {
+        .List(items) => {
+            out.push("[")
+            let first = true
+            for item in items {
+                if !first { out.push(",") }
+                first = false
+                put_packed(mut out, item)
+            }
+            out.push("]")
+        },
+        .Object(fields) => {
+            out.push("{")
+            let first = true
+            for field in fields {
+                if !first { out.push(",") }
+                first = false
+                push_text(mut out, field.0)
+                out.push(":")
+                put_packed(mut out, field.1)
+            }
+            out.push("}")
+        },
+        _ => put(mut out, value, ""),
+    }
+}
+
+/// The document on one line. A part has the same size alone and inside a list.
+pub fn packed(value: Json) -> str {
+    let out = ""
+    put_packed(mut out, value)
+    out
+}
+
 /// The document as text, with a line feed at the end.
 pub fn render(value: Json) -> str {
     let out = ""
